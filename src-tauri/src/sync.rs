@@ -639,6 +639,9 @@ fn clear_tombstone(conn: &Connection, table: &str, uuid: &str) -> Result<(), Str
 /// uuid is unknown, overwrite only when the incoming `updatedAt` is strictly
 /// newer than the local row's. `extra` supplies FK ids resolved by the
 /// caller. Returns true when a row was written.
+// Every argument is part of one row's identity or payload; bundling them
+// would only hide that at the call sites.
+#[allow(clippy::too_many_arguments)]
 fn apply_row(
     conn: &Connection,
     table: &str,
@@ -686,9 +689,9 @@ fn apply_row(
         )
         .optional()
         .map_err(err)?;
-    if existing.is_some() {
+    if let Some(existing) = existing {
         // Local row exists: last writer wins. Equal timestamps keep local.
-        if existing.unwrap().as_str() >= updated_at {
+        if existing.as_str() >= updated_at {
             return Ok(false);
         }
         let sets = names
@@ -1171,6 +1174,16 @@ pub fn sync_disconnect(app: tauri::AppHandle) -> Result<(), String> {
     save_config(&app, &config)
 }
 
+/// Keeps the passphrase the user just typed when "remember on this device"
+/// is on, so the next launch — and the auto-sync on exit — can use it.
+fn remember_passphrase(config: &mut SyncConfig, pass_override: Option<&str>) {
+    if let Some(p) = pass_override
+        && config.remember_passphrase
+    {
+        config.passphrase = p.to_string();
+    }
+}
+
 /// Core push: snapshot → (encrypt) → upload → remember digest/rev/time.
 /// `pass_override` (from the UI) wins over the remembered passphrase.
 /// Used by the command and by the auto-push on app exit.
@@ -1226,6 +1239,7 @@ pub(crate) async fn push_snapshot(
     let rev = dropbox_upload(&token, &blob).await?;
 
     let mut updated = config;
+    remember_passphrase(&mut updated, pass_override);
     updated.last_known_rev = rev;
     updated.last_pushed_digest = digest;
     updated.last_sync_at = now_iso();
@@ -1312,7 +1326,20 @@ async fn pull_and_merge(
 
     let token = access_token(&config).await?;
     let (blob, rev) = dropbox_download(&token).await?;
-    let snapshot = unpack_blob(&blob, pass.as_deref().unwrap_or(""))?;
+    let snapshot = match unpack_blob(&blob, pass.as_deref().unwrap_or("")) {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            return Err(if pass.is_some() && blob_is_encrypted(&blob) {
+                "PASSPHRASE_PULL_MISMATCH: The cloud file couldn't be decrypted with this \
+                 device's passphrase. It was probably encrypted on another device with a \
+                 different one — enter that passphrase and sync again. Nothing on this device \
+                 was changed."
+                    .to_string()
+            } else {
+                e
+            });
+        }
+    };
     // Downgrade guard: an encrypted device must never silently import a
     // plaintext cloud file (e.g. one swapped in by someone with Dropbox access).
     if config.encrypt && !blob_is_encrypted(&blob) {
@@ -1325,7 +1352,7 @@ async fn pull_and_merge(
     }
 
     // Safety backup of the current local data (plain JSON, same shape).
-    let result = {
+    {
         let conn = lock_db_sync(db)?;
         if let Ok(dir) = app.path().app_data_dir() {
             let backup = export_snapshot(&conn)?;
@@ -1337,6 +1364,7 @@ async fn pull_and_merge(
         if snapshot_is_v2(&snapshot) {
             let stats = merge_snapshot(&conn, &snapshot)?;
             let mut updated = config;
+            remember_passphrase(&mut updated, pass_override);
             if let Some(rev) = rev {
                 updated.last_known_rev = rev;
             }
@@ -1360,6 +1388,7 @@ async fn pull_and_merge(
             } else {
                 let imported = import_snapshot(&conn, &snapshot)?;
                 let mut updated = config;
+                remember_passphrase(&mut updated, pass_override);
                 if let Some(rev) = rev {
                     updated.last_known_rev = rev;
                 }
@@ -1371,8 +1400,7 @@ async fn pull_and_merge(
                 ))
             }
         }
-    };
-    result
+    }
 }
 
 /// Downloads the cloud snapshot, decrypts it, and merges it into the local
@@ -1509,6 +1537,31 @@ pub async fn sync_check_cloud(app: tauri::AppHandle) -> Result<CloudStatus, Stri
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn typed_passphrase_is_remembered_only_when_opted_in() {
+        let mut on = SyncConfig {
+            remember_passphrase: true,
+            ..Default::default()
+        };
+        remember_passphrase(&mut on, Some("typed-pass"));
+        assert_eq!(on.passphrase, "typed-pass");
+
+        let mut off = SyncConfig {
+            remember_passphrase: false,
+            ..Default::default()
+        };
+        remember_passphrase(&mut off, Some("typed-pass"));
+        assert!(off.passphrase.is_empty(), "not remembered → never stored");
+
+        let mut untouched = SyncConfig {
+            remember_passphrase: true,
+            passphrase: "already-saved".into(),
+            ..Default::default()
+        };
+        remember_passphrase(&mut untouched, None);
+        assert_eq!(untouched.passphrase, "already-saved");
+    }
 
     #[test]
     fn blob_mode_detection() {

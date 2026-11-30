@@ -14,7 +14,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [mismatch, setMismatch] = useState(false);
+  const [mismatch, setMismatch] = useState<"push" | "pull" | null>(null);
 
   async function refresh() {
     try {
@@ -35,16 +35,22 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
     try {
       const msg = await fn();
       if (typeof msg === "string") setMessage(msg);
-      setMismatch(false);
+      setMismatch(null);
       await refresh();
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
-      const prefix = "PASSPHRASE_MISMATCH:";
-      if (text.startsWith(prefix)) {
-        setMismatch(true);
-        setError(text.slice(prefix.length).trim());
+      // Push guard: our passphrase can't read the cloud file (refused upload).
+      const pushPrefix = "PASSPHRASE_MISMATCH:";
+      // Pull guard: the cloud file can't be read here (refused download).
+      const pullPrefix = "PASSPHRASE_PULL_MISMATCH:";
+      if (text.startsWith(pullPrefix)) {
+        setMismatch("pull");
+        setError(text.slice(pullPrefix.length).trim());
+      } else if (text.startsWith(pushPrefix)) {
+        setMismatch("push");
+        setError(text.slice(pushPrefix.length).trim());
       } else {
-        setMismatch(false);
+        setMismatch(null);
         setError(text);
       }
     } finally {
@@ -91,7 +97,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
 
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-      {error && (
+      {error && !mismatch && (
         <div className="mb-2 rounded-md border border-red-900 bg-red-950/50 px-3 py-2 text-sm text-red-300">
           {error}
         </div>
@@ -298,22 +304,24 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
           {mismatch && (
             <div className="rounded-md border border-amber-900 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
               <p>
-                This device's passphrase doesn't match the cloud file. Enter the passphrase
-                used on your other device and sync again — or, if you are deliberately changing
-                the passphrase, re-encrypt the cloud file below.
+                {mismatch === "pull"
+                  ? "The cloud file couldn't be decrypted with this device's passphrase — it was most likely encrypted on another device with a different one. Enter the passphrase used there and sync again. Nothing on this device was changed."
+                  : "This device's passphrase doesn't match the cloud file. Enter the passphrase used on your other device and sync again — or, if you are deliberately changing the passphrase, re-encrypt the cloud file below."}
               </p>
-              <button
-                className="btn-ghost mt-2 px-2 py-1 text-xs text-amber-200 hover:text-amber-100"
-                disabled={busy}
-                onClick={() => {
-                  const ok = window.confirm(
-                    "Re-encrypt the cloud file with this passphrase?\n\nThis replaces the cloud file. Every other device will need this passphrase to sync. Continue?"
-                  );
-                  if (ok) void syncNow(true);
-                }}
-              >
-                Re-encrypt cloud file with this passphrase
-              </button>
+              {mismatch === "push" && (
+                <button
+                  className="btn-ghost mt-2 px-2 py-1 text-xs text-amber-200 hover:text-amber-100"
+                  disabled={busy}
+                  onClick={() => {
+                    const ok = window.confirm(
+                      "Re-encrypt the cloud file with this passphrase?\n\nThis replaces the cloud file. Every other device will need this passphrase to sync. Continue?"
+                    );
+                    if (ok) void syncNow(true);
+                  }}
+                >
+                  Re-encrypt cloud file with this passphrase
+                </button>
+              )}
             </div>
           )}
 

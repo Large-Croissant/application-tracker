@@ -1,4 +1,6 @@
-use crate::db::{now_iso, tombstone_app_tree, tombstone_by_ids, record_tombstones, DbState};
+use crate::db::{
+    in_transaction, now_iso, record_tombstones, tombstone_app_tree, tombstone_by_ids, DbState,
+};
 use crate::models::{
     Application, ApplicationCorrespondence, ApplicationEvent, ApplicationInput,
     CorrespondenceInput, EventInput, ImportBatch, ImportResult, PreparedAnswer, ProfileField,
@@ -161,17 +163,17 @@ fn save_and_fetch(
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
     // Log stage transitions so the timeline keeps history alive.
-    if let Some(old) = previous_status {
-        if old != input.status {
-            let now = to_local_datetime();
-            insert_event(
-                conn,
-                id,
-                &now,
-                "status_change",
-                &format!("{old} → {}", input.status),
-            )?;
-        }
+    if let Some(old) = previous_status
+        && old != input.status
+    {
+        let now = to_local_datetime();
+        insert_event(
+            conn,
+            id,
+            &now,
+            "status_change",
+            &format!("{old} → {}", input.status),
+        )?;
     }
     fetch_application(conn, id)
 }
@@ -199,10 +201,10 @@ fn validate(input: &ApplicationInput) -> Result<(), String> {
         return Err("Status is required.".into());
     }
     // A range only makes sense with its low end above its high end checked out.
-    if let (Some(min), Some(max)) = (input.salary_amount, input.salary_amount_max) {
-        if max < min {
-            return Err("The top of the pay range can't be below the bottom.".into());
-        }
+    if let (Some(min), Some(max)) = (input.salary_amount, input.salary_amount_max)
+        && max < min
+    {
+        return Err("The top of the pay range can't be below the bottom.".into());
     }
     Ok(())
 }
@@ -245,16 +247,14 @@ fn tombstone_app_selection(
     conn: &Connection,
     where_sql: &str,
     params: &[&dyn rusqlite::ToSql],
-) -> Result<usize, String> {
+) -> rusqlite::Result<usize> {
     let ids: Vec<i64> = {
-        let mut stmt = conn
-            .prepare(&format!("SELECT id FROM applications WHERE {where_sql}"))
-            .map_err(err_msg)?;
-        let rows = stmt.query_map(params, |row| row.get(0)).map_err(err_msg)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(err_msg)?
+        let mut stmt = conn.prepare(&format!("SELECT id FROM applications WHERE {where_sql}"))?;
+        let rows = stmt.query_map(params, |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
     for id in &ids {
-        tombstone_app_tree(conn, *id).map_err(err_msg)?;
+        tombstone_app_tree(conn, *id)?;
     }
     Ok(ids.len())
 }
@@ -262,9 +262,12 @@ fn tombstone_app_selection(
 #[tauri::command]
 pub fn delete_application(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
-    tombstone_app_tree(&conn, id).map_err(err_msg)?;
-    conn.execute("DELETE FROM applications WHERE id = ?1", params![id])
-        .map_err(err_msg)?;
+    in_transaction(&conn, |c| {
+        tombstone_app_tree(c, id)?;
+        c.execute("DELETE FROM applications WHERE id = ?1", params![id])?;
+        Ok(())
+    })
+    .map_err(err_msg)?;
     Ok(true)
 }
 
@@ -406,9 +409,12 @@ pub fn update_event(
 #[tauri::command]
 pub fn delete_event(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
-    tombstone_by_ids(&conn, "application_events", &[id]).map_err(err_msg)?;
-    conn.execute("DELETE FROM application_events WHERE id = ?1", params![id])
-        .map_err(err_msg)?;
+    in_transaction(&conn, |c| {
+        tombstone_by_ids(c, "application_events", &[id])?;
+        c.execute("DELETE FROM application_events WHERE id = ?1", params![id])?;
+        Ok(())
+    })
+    .map_err(err_msg)?;
     Ok(true)
 }
 
@@ -613,28 +619,25 @@ pub fn update_correspondence(
 #[tauri::command]
 pub fn delete_correspondence(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
-    // The linked timeline entry travels with the item (single source of truth).
-    tombstone_by_ids(&conn, "application_correspondence", &[id]).map_err(err_msg)?;
-    {
-        let mut stmt = conn
-            .prepare("SELECT uuid FROM application_events WHERE correspondence_id = ?1")
-            .map_err(err_msg)?;
-        let uuids: Vec<String> = stmt
-            .query_map(params![id], |row| row.get(0))
-            .map_err(err_msg)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(err_msg)?;
-        record_tombstones(&conn, "application_events", &uuids).map_err(err_msg)?;
-    }
-    conn.execute(
-        "DELETE FROM application_events WHERE correspondence_id = ?1",
-        params![id],
-    )
-    .map_err(err_msg)?;
-    conn.execute(
-        "DELETE FROM application_correspondence WHERE id = ?1",
-        params![id],
-    )
+    in_transaction(&conn, |c| {
+        tombstone_by_ids(c, "application_correspondence", &[id])?;
+        // The linked timeline entry travels with the item (single source of truth).
+        let uuids: Vec<String> = {
+            let mut stmt = c.prepare("SELECT uuid FROM application_events WHERE correspondence_id = ?1")?;
+            let rows = stmt.query_map(params![id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        record_tombstones(c, "application_events", &uuids)?;
+        c.execute(
+            "DELETE FROM application_events WHERE correspondence_id = ?1",
+            params![id],
+        )?;
+        c.execute(
+            "DELETE FROM application_correspondence WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    })
     .map_err(err_msg)?;
     Ok(true)
 }
@@ -846,12 +849,12 @@ pub fn seed_sample_data(state: State<DbState>) -> Result<usize, String> {
         let mut events: Vec<(String, &'static str, String)> =
             vec![(applied_day.format("%Y-%m-%d").to_string(), "note", "Applied online".into())];
         let mut day = applied_day + Duration::days(1 + rng.pick(4) as i64);
-        for (_, (from, to)) in sample_transitions(status, &mut rng).into_iter().enumerate() {
+        for (from, to) in sample_transitions(status, &mut rng) {
             if day > today {
                 break; // never record events in the future
             }
             events.push((day.format("%Y-%m-%d").to_string(), "status_change", format!("{from}{ARROW_SEP}{to}")));
-            day = day + Duration::days(1 + rng.pick(7) as i64);
+            day += Duration::days(1 + rng.pick(7) as i64);
             if to == "interviewing" {
                 events.push((day.format("%Y-%m-%d").to_string(), "interview", "Technical interview with the team".into()));
             }
@@ -882,13 +885,15 @@ pub fn seed_sample_data(state: State<DbState>) -> Result<usize, String> {
 pub fn delete_sample_data(state: State<DbState>) -> Result<usize, String> {
     let conn = lock_db(&state)?;
     let prefix = format!("{SAMPLE_PREFIX}%");
-    let deleted = tombstone_app_selection(&conn, "company LIKE ?1", &[&prefix])?;
-    conn.execute(
-        "DELETE FROM applications WHERE company LIKE ?1",
-        params![prefix],
-    )
-    .map_err(err_msg)?;
-    Ok(deleted)
+    in_transaction(&conn, |c| {
+        let deleted = tombstone_app_selection(c, "company LIKE ?1", &[&prefix])?;
+        c.execute(
+            "DELETE FROM applications WHERE company LIKE ?1",
+            params![prefix],
+        )?;
+        Ok(deleted)
+    })
+    .map_err(err_msg)
 }
 
 /// Imports a batch of applications with prebuilt timeline events in one
@@ -907,7 +912,7 @@ pub fn import_applications(
     let tx = conn.unchecked_transaction().map_err(err_msg)?;
     let mut replaced = 0_usize;
     if batch.replace {
-        tombstone_app_selection(&tx, "source = 'Flosa import'", &[])?;
+        tombstone_app_selection(&tx, "source = 'Flosa import'", &[]).map_err(err_msg)?;
         replaced = tx
             .execute("DELETE FROM applications WHERE source = 'Flosa import'", [])
             .map_err(err_msg)?;
@@ -972,14 +977,12 @@ pub fn import_applications(
 #[tauri::command]
 pub fn delete_imported_flosa(state: State<DbState>) -> Result<usize, String> {
     let conn = lock_db(&state)?;
-    tombstone_app_selection(&conn, "source = 'Flosa import'", &[])?;
-    let deleted = conn
-        .execute(
-            "DELETE FROM applications WHERE source = 'Flosa import'",
-            [],
-        )
-        .map_err(err_msg)?;
-    Ok(deleted)
+    in_transaction(&conn, |c| {
+        tombstone_app_selection(c, "source = 'Flosa import'", &[])?;
+        let deleted = c.execute("DELETE FROM applications WHERE source = 'Flosa import'", [])?;
+        Ok(deleted)
+    })
+    .map_err(err_msg)
 }
 
 // ---------- Vault: profile, references, answers, resumes ----------
@@ -1017,11 +1020,11 @@ pub fn set_profile(
     let conn = lock_db(&state)?;
     let now = now_iso();
     if value.trim().is_empty() {
-        record_tombstones(&conn, "profile", &[key.clone()]).map_err(err_msg)?;
-        conn.execute(
-            "DELETE FROM profile WHERE field_key = ?1",
-            params![key],
-        )
+        in_transaction(&conn, |c| {
+            record_tombstones(c, "profile", std::slice::from_ref(&key))?;
+            c.execute("DELETE FROM profile WHERE field_key = ?1", params![key])?;
+            Ok(())
+        })
         .map_err(err_msg)?;
         return Ok(ProfileField {
             key,
@@ -1162,9 +1165,12 @@ pub fn update_reference(
 #[tauri::command]
 pub fn delete_reference(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
-    tombstone_by_ids(&conn, "reference_contacts", &[id]).map_err(err_msg)?;
-    conn.execute("DELETE FROM reference_contacts WHERE id = ?1", params![id])
-        .map_err(err_msg)?;
+    in_transaction(&conn, |c| {
+        tombstone_by_ids(c, "reference_contacts", &[id])?;
+        c.execute("DELETE FROM reference_contacts WHERE id = ?1", params![id])?;
+        Ok(())
+    })
+    .map_err(err_msg)?;
     Ok(true)
 }
 
@@ -1242,9 +1248,12 @@ pub fn update_prepared_answer(
 #[tauri::command]
 pub fn delete_prepared_answer(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
-    tombstone_by_ids(&conn, "prepared_answers", &[id]).map_err(err_msg)?;
-    conn.execute("DELETE FROM prepared_answers WHERE id = ?1", params![id])
-        .map_err(err_msg)?;
+    in_transaction(&conn, |c| {
+        tombstone_by_ids(c, "prepared_answers", &[id])?;
+        c.execute("DELETE FROM prepared_answers WHERE id = ?1", params![id])?;
+        Ok(())
+    })
+    .map_err(err_msg)?;
     Ok(true)
 }
 
@@ -1324,8 +1333,11 @@ pub fn update_resume(
 #[tauri::command]
 pub fn delete_resume(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
-    tombstone_by_ids(&conn, "resume_versions", &[id]).map_err(err_msg)?;
-    conn.execute("DELETE FROM resume_versions WHERE id = ?1", params![id])
-        .map_err(err_msg)?;
+    in_transaction(&conn, |c| {
+        tombstone_by_ids(c, "resume_versions", &[id])?;
+        c.execute("DELETE FROM resume_versions WHERE id = ?1", params![id])?;
+        Ok(())
+    })
+    .map_err(err_msg)?;
     Ok(true)
 }

@@ -24,6 +24,7 @@ use sync::{
     SyncState,
 };
 use tauri::{Manager, RunEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -35,9 +36,28 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
-            let conn = db::open_db(&app_data_dir)
-                .expect("failed to open the JobTracker database");
-            app.manage(DbState(std::sync::Mutex::new(conn)));
+            match db::open_db(&app_data_dir) {
+                Ok(conn) => {
+                    app.manage(DbState(std::sync::Mutex::new(conn)));
+                }
+                // A silent panic would leave the user with a window that never
+                // appears and no idea why. Say what failed and where the file is.
+                Err(e) => {
+                    let db_path = app_data_dir.join("jobtracker.db");
+                    app.dialog()
+                        .message(format!(
+                            "JobTracker couldn't open its database.\n\n{e}\n\nDatabase: {}\n\n\
+                             If another copy of JobTracker is already running, close it and start \
+                             again. Otherwise the file may be damaged — the daily backups in the \
+                             same folder can replace it.",
+                            db_path.display()
+                        ))
+                        .title("JobTracker can't start")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    std::process::exit(1);
+                }
+            }
             app.manage(SyncState::new());
             Ok(())
         })

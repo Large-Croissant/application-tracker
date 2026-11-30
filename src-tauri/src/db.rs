@@ -11,6 +11,21 @@ pub fn now_iso() -> String {
 /// Wrapper for the shared SQLite connection managed by Tauri.
 pub struct DbState(pub std::sync::Mutex<Connection>);
 
+/// Runs `f` in a transaction and commits only if it succeeds.
+///
+/// Deletes write tombstones and then remove the row; doing that in one
+/// transaction means a crash can never leave a deletion recorded without the
+/// row (or the reverse), which would let a later sync resurrect the row.
+pub(crate) fn in_transaction<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let tx = conn.unchecked_transaction()?;
+    let out = f(&tx)?;
+    tx.commit()?;
+    Ok(out)
+}
+
 // ---------- tombstones (two-way sync delete propagation) ----------
 
 /// Records deletions in `sync_tombstones` so other devices merge them away.
@@ -242,10 +257,9 @@ pub(crate) fn migrate_sync_v2(conn: &Connection) -> rusqlite::Result<()> {
     for table in UUID_TABLES {
         if let Err(e) =
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN uuid TEXT NOT NULL DEFAULT '';"))
+            && !e.to_string().contains("duplicate column name")
         {
-            if !e.to_string().contains("duplicate column name") {
-                return Err(e);
-            }
+            return Err(e);
         }
     }
     // Unique index so uuid lookups are exact and fast.
@@ -414,4 +428,36 @@ fn parse_legacy_salary(text: &str) -> (Option<f64>, &'static str) {
         .replace(',', "");
     let amount = digits.parse::<f64>().ok();
     (amount, period)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transaction_rolls_back_when_the_closure_fails() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL);")
+            .unwrap();
+
+        let failed: rusqlite::Result<()> = in_transaction(&conn, |c| {
+            c.execute("INSERT INTO t (v) VALUES ('half-done')", [])?;
+            Err(rusqlite::Error::InvalidQuery)
+        });
+        assert!(failed.is_err());
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "a failed transaction must leave nothing behind");
+
+        in_transaction(&conn, |c| {
+            c.execute("INSERT INTO t (v) VALUES ('committed')", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
 }
