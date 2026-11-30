@@ -174,12 +174,18 @@ pub fn reveal_backup_folder(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Could not open the folder: {e}"))
 }
 
-/// CSV field quoting per RFC 4180.
+/// CSV field quoting per RFC 4180, plus formula-injection guarding: values a
+/// spreadsheet would evaluate (`=`, `+`, `@`, tab, or a non-numeric leading
+/// `-`) get a leading apostrophe so they stay text. Plain numbers, including
+/// negative ones, are left alone.
 fn csv_field(v: &str) -> String {
+    let guarded = matches!(v.chars().next(), Some('=' | '+' | '@' | '\t' | '\r'))
+        || (v.starts_with('-') && v.parse::<f64>().is_err());
+    let v = if guarded { format!("'{v}") } else { v.to_string() };
     if v.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", v.replace('"', "\"\""))
     } else {
-        v.to_string()
+        v
     }
 }
 
@@ -434,5 +440,16 @@ mod tests {
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("line\nbreak"), "\"line\nbreak\"");
+    }
+
+    #[test]
+    fn csv_fields_guard_formulas() {
+        assert_eq!(csv_field("=1+1"), "'=1+1");
+        assert_eq!(csv_field("+SUM(A1)"), "'+SUM(A1)");
+        assert_eq!(csv_field("@cmd"), "'@cmd");
+        assert_eq!(csv_field("-1+2"), "'-1+2");
+        // Numbers stay numbers so spreadsheets can still sum them.
+        assert_eq!(csv_field("-500"), "-500");
+        assert_eq!(csv_field("120000"), "120000");
     }
 }

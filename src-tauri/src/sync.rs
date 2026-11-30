@@ -163,6 +163,11 @@ fn pack_blob(snapshot: &Json, encrypt: bool, passphrase: &str) -> Result<Vec<u8>
     Ok(blob)
 }
 
+/// True when a blob has the magic header and the encrypted-mode marker.
+fn blob_is_encrypted(blob: &[u8]) -> bool {
+    blob.len() > MAGIC.len() && &blob[..MAGIC.len()] == MAGIC && blob[MAGIC.len()] == b'1'
+}
+
 /// Unpacks a downloaded blob back into snapshot JSON.
 fn unpack_blob(blob: &[u8], passphrase: &str) -> Result<Json, String> {
     if blob.len() < MAGIC.len() + 2 || &blob[..MAGIC.len()] != MAGIC {
@@ -858,6 +863,16 @@ fn snapshot_is_v2(snapshot: &Json) -> bool {
 
 // ---------- Dropbox API ----------
 
+/// Shared HTTP client: bounded connect/total time so a stalled network can
+/// never hang the UI — or the exit-time auto-sync — indefinitely.
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))
+}
+
 /// Exchanges the refresh token for a fresh access token (cheap, done per op).
 async fn access_token(config: &SyncConfig) -> Result<String, String> {
     if config.refresh_token.is_empty() {
@@ -868,7 +883,7 @@ async fn access_token(config: &SyncConfig) -> Result<String, String> {
         ("refresh_token", config.refresh_token.as_str()),
         ("client_id", config.app_key.as_str()),
     ];
-    let resp = reqwest::Client::new()
+    let resp = http_client()?
         .post("https://api.dropbox.com/oauth2/token")
         .form(&params)
         .send()
@@ -891,7 +906,7 @@ fn dropbox_error(status: u16, body: &str) -> String {
 
 async fn dropbox_upload(token: &str, blob: &[u8]) -> Result<String, String> {
     let arg = json!({ "path": CLOUD_PATH, "mode": "overwrite", "mute": true }).to_string();
-    let resp = reqwest::Client::new()
+    let resp = http_client()?
         .post("https://content.dropboxapi.com/2/files/upload")
         .bearer_auth(token)
         .header("Dropbox-API-Arg", arg)
@@ -912,7 +927,7 @@ async fn dropbox_upload(token: &str, blob: &[u8]) -> Result<String, String> {
 
 async fn dropbox_download(token: &str) -> Result<(Vec<u8>, Option<String>), String> {
     let arg = json!({ "path": CLOUD_PATH }).to_string();
-    let resp = reqwest::Client::new()
+    let resp = http_client()?
         .post("https://content.dropboxapi.com/2/files/download")
         .bearer_auth(token)
         .header("Dropbox-API-Arg", arg)
@@ -939,7 +954,7 @@ async fn dropbox_download(token: &str) -> Result<(Vec<u8>, Option<String>), Stri
 
 /// Public metadata info for conflict checks (rev + modified time).
 async fn dropbox_metadata(token: &str) -> Result<Option<(String, String)>, String> {
-    let resp = reqwest::Client::new()
+    let resp = http_client()?
         .post("https://api.dropboxapi.com/2/files/get_metadata")
         .bearer_auth(token)
         .json(&json!({ "path": CLOUD_PATH }))
@@ -1122,7 +1137,7 @@ pub async fn sync_complete_connect(
         ("client_id", config.app_key.as_str()),
         ("code_verifier", verifier.as_str()),
     ];
-    let resp = reqwest::Client::new()
+    let resp = http_client()?
         .post("https://api.dropbox.com/oauth2/token")
         .form(&params)
         .send()
@@ -1191,10 +1206,9 @@ pub(crate) async fn push_snapshot(
     if encrypt && !force {
         match dropbox_download(&token).await {
             Ok((remote, _)) => {
-                let remote_encrypted = remote.len() > MAGIC.len()
-                    && &remote[..MAGIC.len()] == MAGIC
-                    && remote[MAGIC.len()] == b'1';
-                if remote_encrypted && unpack_blob(&remote, pass.as_deref().unwrap_or("")).is_err() {
+                if blob_is_encrypted(&remote)
+                    && unpack_blob(&remote, pass.as_deref().unwrap_or("")).is_err()
+                {
                     return Err(
                         "PASSPHRASE_MISMATCH: This device's passphrase doesn't match the cloud \
                          file, so the upload was cancelled to keep your other devices able to \
@@ -1299,6 +1313,16 @@ async fn pull_and_merge(
     let token = access_token(&config).await?;
     let (blob, rev) = dropbox_download(&token).await?;
     let snapshot = unpack_blob(&blob, pass.as_deref().unwrap_or(""))?;
+    // Downgrade guard: an encrypted device must never silently import a
+    // plaintext cloud file (e.g. one swapped in by someone with Dropbox access).
+    if config.encrypt && !blob_is_encrypted(&blob) {
+        return Err(
+            "This cloud file is not encrypted, but end-to-end encryption is enabled on this \
+             device. Turn encryption off in Settings to import it, or push from a device that \
+             has encryption on."
+                .to_string(),
+        );
+    }
 
     // Safety backup of the current local data (plain JSON, same shape).
     let result = {
@@ -1485,6 +1509,15 @@ pub async fn sync_check_cloud(app: tauri::AppHandle) -> Result<CloudStatus, Stri
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn blob_mode_detection() {
+        let snapshot = json!({ "applications": [] });
+        assert!(blob_is_encrypted(&pack_blob(&snapshot, true, "pw").unwrap()));
+        assert!(!blob_is_encrypted(&pack_blob(&snapshot, false, "").unwrap()));
+        assert!(!blob_is_encrypted(b"JTSYNC"));
+        assert!(!blob_is_encrypted(b"not a blob"));
+    }
 
     #[test]
     fn blob_round_trip_encrypted() {

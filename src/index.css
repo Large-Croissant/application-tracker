@@ -33,6 +33,16 @@ body {
     placeholder:text-zinc-600 outline-none focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500;
 }
 
+/* Room for an in-field action button (e.g. the sync passphrase show/hide eye). */
+.input-action {
+  padding-right: 2.5rem;
+}
+
+/* We ship our own show/hide control, so hide WebView2's built-in reveal eye. */
+::-ms-reveal {
+  display: none;
+}
+
 .label {
   @apply mb-1 block text-xs font-medium text-zinc-400;
 }

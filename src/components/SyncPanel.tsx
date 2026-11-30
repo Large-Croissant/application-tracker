@@ -9,6 +9,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
   const [appKey, setAppKey] = useState("");
   const [code, setCode] = useState("");
   const [passphrase, setPassphrase] = useState("");
+  const [showPass, setShowPass] = useState(false);
   const [cloud, setCloud] = useState<CloudStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -236,17 +237,41 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
 
           {info.encrypt && (
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="password"
-                className={`${inputCls} max-w-64`}
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                placeholder={
-                  info.rememberPassphrase
-                    ? "Sync passphrase (saved — type to change)"
-                    : "Sync passphrase"
-                }
-              />
+              <div className="relative w-64 max-w-full">
+                <input
+                  type={showPass ? "text" : "password"}
+                  className={`${inputCls} input-action`}
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Sync passphrase"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="absolute inset-y-0 right-0 flex w-9 cursor-pointer items-center justify-center rounded-r-md text-zinc-500 transition-colors hover:text-zinc-200 focus-visible:text-zinc-200 focus-visible:outline-none"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowPass((v) => !v)}
+                  aria-label={showPass ? "Hide passphrase" : "Show passphrase"}
+                  aria-pressed={showPass}
+                  title={showPass ? "Hide passphrase" : "Show passphrase"}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-4 w-4"
+                    aria-hidden="true"
+                  >
+                    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                    {showPass && <path d="m3 3 18 18" />}
+                  </svg>
+                </button>
+              </div>
               <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-400">
                 <input
                   type="checkbox"
@@ -263,7 +288,9 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
                 Remember on this device
               </label>
               <span className="text-[11px] text-zinc-600">
-                You'll need it again to pull on another device — don't lose it.
+                {info.rememberPassphrase
+                  ? "Saved on this device — type to change it."
+                  : "You'll need it again to pull on another device — don't lose it."}
               </span>
             </div>
           )}

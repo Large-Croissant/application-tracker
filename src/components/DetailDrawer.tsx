@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import * as api from "../lib/api";
 import { copyText } from "../lib/clipboard";
+import { openWebUrl } from "../lib/openUrl";
 import { formatSalary } from "../lib/salary";
 import {
   formatWhen,
@@ -310,6 +311,16 @@ export default function DetailDrawer({
     }
   }
 
+  async function openPosting(url: string) {
+    try {
+      if (!(await openWebUrl(url))) {
+        await setError("That posting link isn't an http(s) web address.");
+      }
+    } catch (err) {
+      await setError(err);
+    }
+  }
+
   // Planned items first (soonest first), then history (most recent first).
   const { upcoming, history } = useMemo(() => {
     const planned = items.filter((it) => isPlanned(it.occurredAt));
@@ -420,14 +431,14 @@ export default function DetailDrawer({
                   label="Posting"
                   value={
                     app.postingUrl ? (
-                      <a
-                        href={app.postingUrl}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
                         className="text-sky-400 hover:underline"
+                        onClick={() => void openPosting(app.postingUrl)}
+                        title={app.postingUrl}
                       >
                         Open posting ↗
-                      </a>
+                      </button>
                     ) : (
                       "—"
                     )
