@@ -266,22 +266,9 @@ export default function App() {
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
                 <option value="all">All statuses</option>
-                {/* populated from STATUSES */}
-                {(
-                  [
-                    "wishlist",
-                    "applied",
-                    "acknowledged",
-                    "interviewing",
-                    "offer",
-                    "accepted",
-                    "rejected",
-                    "ghosted",
-                    "withdrawn",
-                  ] as const
-                ).map((s) => (
-                  <option key={s} value={s}>
-                    {s.charAt(0).toUpperCase() + s.slice(1)}
+                {STATUSES.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
                   </option>
                 ))}
               </select>
@@ -414,7 +401,7 @@ export default function App() {
 
               <Section
                 title="Backups & export"
-                hint="Automatic daily local backups on close (newest 14 kept), plus CSV export for spreadsheets."
+                hint="Automatic daily local backups on close (retention is configurable), plus CSV export for spreadsheets."
               >
                 <BackupCard />
               </Section>

@@ -67,6 +67,10 @@ in the repo root wraps any command with it:
 .\dev_env.cmd npm run tauri dev
 ```
 
+On Windows the simplest loop is to double-click **`dev.bat`** in the repo root: it sets up
+the Visual Studio environment, starts the dev window with hot reload, and keeps the console
+open afterwards so build errors stay readable. Close the app window to end the session.
+
 ## Releasing
 
 ```powershell
@@ -82,7 +86,7 @@ signing key at `%USERPROFILE%\.tauri\jobtracker_updater.key`.
 
 ## Stack
 
-Tauri 2 · React 18 · TypeScript · Rust (rusqlite) · d3 (sankey flow chart)
+Tauri 2 · React 19 · TypeScript · Rust (rusqlite) · d3 (sankey flow chart)
 
 ## Data & privacy
 

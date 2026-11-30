@@ -1257,24 +1257,6 @@ pub(crate) async fn push_snapshot(
     ))
 }
 
-/// Pushes a (possibly encrypted) snapshot of everything to Dropbox.
-/// Conflicts with remote changes are surfaced via `sync_check_cloud`.
-#[tauri::command]
-pub async fn sync_push(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DbState>,
-    passphrase: Option<String>,
-    force: Option<bool>,
-) -> Result<String, String> {
-    push_snapshot(
-        &app,
-        &db,
-        passphrase.as_deref().filter(|p| !p.is_empty()),
-        force.unwrap_or(false),
-    )
-    .await
-}
-
 /// Tests whether the cloud file decrypts with a passphrase, without touching
 /// local data or sync state. Safe to call any number of times.
 #[tauri::command]
@@ -1401,23 +1383,6 @@ async fn pull_and_merge(
             }
         }
     }
-}
-
-/// Downloads the cloud snapshot, decrypts it, and merges it into the local
-/// data. A pre-pull backup of the current data is written next to the
-/// database.
-#[tauri::command]
-pub async fn sync_pull(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DbState>,
-    passphrase: Option<String>,
-) -> Result<String, String> {
-    pull_and_merge(
-        &app,
-        &db,
-        passphrase.as_deref().filter(|p| !p.is_empty()),
-    )
-    .await
 }
 
 /// One "Sync now": pull-merge only when the cloud revision moved since our

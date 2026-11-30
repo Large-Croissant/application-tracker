@@ -11,20 +11,6 @@ export type Status =
   | "ghosted"
   | "withdrawn";
 
-export const UPDATEABLE_STATUSES: Status[] = [
-  "wishlist",
-  "applied",
-  "acknowledged",
-  "interviewing",
-  "offer",
-  "rejected",
-  "ghosted",
-  "withdrawn",
-];
-
-/** Terminal (inactive) statuses. */
-export const TERMINAL_STATUSES: Status[] = ["accepted", "rejected", "ghosted", "withdrawn"];
-
 export const STATUSES: readonly {
   value: Status;
   label: string;
@@ -221,11 +207,6 @@ export function correspondenceKindMeta(kind: string) {
     }
   );
 }
-
-export const MEETING_MODES: readonly { value: string; label: string }[] = [
-  { value: "virtual", label: "Virtual" },
-  { value: "in_person", label: "In person" },
-] as const;
 
 export interface ApplicationCorrespondence {
   id: number;

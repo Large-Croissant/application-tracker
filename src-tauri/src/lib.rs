@@ -12,16 +12,15 @@ use commands::{
     create_application, delete_application, delete_applications, delete_correspondence,
     delete_event,
     delete_prepared_answer, delete_reference, delete_resume, delete_sample_data,
-    delete_imported_flosa, import_applications, list_all_events, list_applications,
+    import_applications, list_all_events, list_applications,
     list_correspondence, list_events, list_prepared_answers, list_profile, list_references,
     list_resumes, reorder_profile, seed_sample_data, set_profile, update_application,
-    update_correspondence, update_event, update_prepared_answer, update_reference, update_resume,
+    update_correspondence, update_prepared_answer, update_reference, update_resume,
 };
 use db::DbState;
 use sync::{
     sync_check_cloud, sync_complete_connect, sync_cycle, sync_disconnect, sync_get_info,
-    sync_pull, sync_push, sync_save_settings, sync_start_connect, sync_verify_passphrase,
-    SyncState,
+    sync_save_settings, sync_start_connect, sync_verify_passphrase, SyncState,
 };
 use tauri::{Manager, RunEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -72,10 +71,8 @@ pub fn run() {
             seed_sample_data,
             delete_sample_data,
             import_applications,
-            delete_imported_flosa,
             reorder_profile,
             add_event,
-            update_event,
             delete_event,
             list_correspondence,
             add_correspondence,
@@ -100,8 +97,6 @@ pub fn run() {
             sync_start_connect,
             sync_complete_connect,
             sync_disconnect,
-            sync_push,
-            sync_pull,
             sync_cycle,
             sync_check_cloud,
             sync_verify_passphrase,

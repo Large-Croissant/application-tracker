@@ -384,29 +384,6 @@ pub fn add_event(
 }
 
 #[tauri::command]
-pub fn update_event(
-    id: i64,
-    input: EventInput,
-    state: State<DbState>,
-) -> Result<ApplicationEvent, String> {
-    if !event_kind_valid(&input.kind) {
-        return Err("Unknown event kind.".into());
-    }
-    let conn = lock_db(&state)?;
-    let occurred = input
-        .occurred_at
-        .filter(|date| !date.trim().is_empty())
-        .unwrap_or_else(to_local_date);
-    conn.execute(
-        "UPDATE application_events SET occurred_at = ?1, kind = ?2, note = ?3, updated_at = ?4
-         WHERE id = ?5",
-        params![occurred, input.kind, input.note, now_iso(), id],
-    )
-    .map_err(err_msg)?;
-    fetch_event(&conn, id).map_err(err_msg)
-}
-
-#[tauri::command]
 pub fn delete_event(id: i64, state: State<DbState>) -> Result<bool, String> {
     let conn = lock_db(&state)?;
     in_transaction(&conn, |c| {
@@ -970,19 +947,6 @@ pub fn import_applications(
     }
     tx.commit().map_err(err_msg)?;
     Ok(ImportResult { imported, events: events_total, replaced })
-}
-
-/// Removes applications imported earlier from Flosa (matched by source tag),
-/// so a corrected import can replace them cleanly. Returns rows deleted.
-#[tauri::command]
-pub fn delete_imported_flosa(state: State<DbState>) -> Result<usize, String> {
-    let conn = lock_db(&state)?;
-    in_transaction(&conn, |c| {
-        tombstone_app_selection(c, "source = 'Flosa import'", &[])?;
-        let deleted = c.execute("DELETE FROM applications WHERE source = 'Flosa import'", [])?;
-        Ok(deleted)
-    })
-    .map_err(err_msg)
 }
 
 // ---------- Vault: profile, references, answers, resumes ----------

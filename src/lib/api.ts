@@ -89,11 +89,6 @@ export function importApplications(
   return invoke("import_applications", { batch: { applications, replace } });
 }
 
-/** Removes applications imported earlier from Flosa (matched by source tag). */
-export function deleteImportedFlosa(): Promise<number> {
-  return invoke("delete_imported_flosa");
-}
-
 /** Removes the sample applications again (matched by their prefix). */
 export function deleteSampleData(): Promise<number> {
   return invoke("delete_sample_data");
@@ -104,13 +99,6 @@ export function addEvent(
   input: EventInput,
 ): Promise<ApplicationEvent> {
   return invoke("add_event", { applicationId, input });
-}
-
-export function updateEvent(
-  id: number,
-  input: EventInput,
-): Promise<ApplicationEvent> {
-  return invoke("update_event", { id, input });
 }
 
 export function deleteEvent(id: number): Promise<boolean> {
@@ -203,14 +191,6 @@ export function syncCompleteConnect(code: string): Promise<void> {
 
 export function syncDisconnect(): Promise<void> {
   return invoke("sync_disconnect");
-}
-
-export function syncPush(passphrase: string | null, force = false): Promise<string> {
-  return invoke("sync_push", { passphrase, force });
-}
-
-export function syncPull(passphrase: string | null): Promise<string> {
-  return invoke("sync_pull", { passphrase });
 }
 
 /** One "Sync now": pull-merge (only when the cloud moved) then push.
