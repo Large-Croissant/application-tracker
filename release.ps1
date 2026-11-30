@@ -57,7 +57,18 @@ Replace-Version "src-tauri\Cargo.toml" '(^version = ")[^"]*(")' ('${1}' + $Versi
 Write-Host "==> 2/6 Committing the bump"
 Push-Location $repoRoot
 # Cargo.lock records the package version; refresh it to match the manifest.
+# The manifest lives in src-tauri, so cargo must run there, not at the repo root.
+Push-Location (Join-Path $repoRoot "src-tauri")
 & "$repoRoot\dev_env.cmd" cargo update -p jobtracker
+if ($LASTEXITCODE -ne 0) { Pop-Location; Pop-Location; throw "cargo update failed; aborting release" }
+$lockPath = Join-Path $repoRoot "src-tauri\Cargo.lock"
+$lockText = [IO.File]::ReadAllText($lockPath)
+$idx = $lockText.IndexOf('name = "jobtracker"')
+$lockBlock = if ($idx -ge 0) { $lockText.Substring($idx, [Math]::Min(120, $lockText.Length - $idx)) } else { "" }
+if ($lockBlock -notmatch [regex]::Escape("version = `"$Version`"")) {
+  Pop-Location; Pop-Location; throw "Cargo.lock does not record version $Version; aborting release"
+}
+Pop-Location
 git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
 $staged = git diff --cached --name-only
 if ($staged) {
@@ -117,14 +128,27 @@ Write-Host "==> 6/6 Publishing release v$Version"
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 
 $feed = "https://github.com/$Repo/releases/latest/download/latest.json"
-$resp = Invoke-WebRequest -Uri $feed -UseBasicParsing
-$body = $resp.RawContentStream.ToArray()
-if ($resp.StatusCode -ne 200 -or $body[0] -ne 123) {
-  throw "Updater feed check failed (HTTP $($resp.StatusCode), first byte $($body[0]))"
+# GitHub's "latest" redirect and CDN cache can lag a few seconds behind the
+# release, so retry before declaring the feed broken.
+$feedOk = $false
+for ($attempt = 1; $attempt -le 12; $attempt++) {
+  try {
+    $resp = Invoke-WebRequest -Uri $feed -UseBasicParsing -Headers @{ "Cache-Control" = "no-cache" }
+    $body = $resp.RawContentStream.ToArray()
+    if ($resp.StatusCode -eq 200 -and $body[0] -eq 123) {
+      $content = [Text.Encoding]::UTF8.GetString($body)
+      if ($content.Contains('"version": "' + $Version + '"')) { $feedOk = $true; break }
+    }
+  } catch {
+    # 404 until the release becomes "latest"; fall through to the retry.
+  }
+  if ($attempt -lt 12) {
+    Write-Host "  feed not serving $Version yet (attempt $attempt/12); retrying in 5s"
+    Start-Sleep -Seconds 5
+  }
 }
-$content = [Text.Encoding]::UTF8.GetString($body)
-if (-not $content.Contains('"version": "' + $Version + '"')) {
-  throw "Updater feed does not advertise $Version yet"
+if (-not $feedOk) {
+  throw "Updater feed does not advertise $Version after 60s"
 }
 Write-Host ""
 Write-Host "Release v$Version published and verified:"
