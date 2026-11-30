@@ -205,17 +205,24 @@ export function syncDisconnect(): Promise<void> {
   return invoke("sync_disconnect");
 }
 
-export function syncPush(passphrase: string | null): Promise<string> {
-  return invoke("sync_push", { passphrase });
+export function syncPush(passphrase: string | null, force = false): Promise<string> {
+  return invoke("sync_push", { passphrase, force });
 }
 
 export function syncPull(passphrase: string | null): Promise<string> {
   return invoke("sync_pull", { passphrase });
 }
 
-/** One "Sync now": pull-merge (only when the cloud moved) then push. */
-export function syncCycle(passphrase: string | null): Promise<string> {
-  return invoke("sync_cycle", { passphrase });
+/** One "Sync now": pull-merge (only when the cloud moved) then push.
+ * `force` re-encrypts the cloud file with this passphrase after an explicit
+ * confirmation (intentional passphrase change). */
+export function syncCycle(passphrase: string | null, force = false): Promise<string> {
+  return invoke("sync_cycle", { passphrase, force });
+}
+
+/** Checks a passphrase against the cloud file without changing any data. */
+export function syncVerifyPassphrase(passphrase: string | null): Promise<string> {
+  return invoke("sync_verify_passphrase", { passphrase });
 }
 
 export function syncCheckCloud(): Promise<CloudStatus> {

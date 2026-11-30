@@ -20,7 +20,8 @@ use commands::{
 use db::DbState;
 use sync::{
     sync_check_cloud, sync_complete_connect, sync_cycle, sync_disconnect, sync_get_info,
-    sync_pull, sync_push, sync_save_settings, sync_start_connect, SyncState,
+    sync_pull, sync_push, sync_save_settings, sync_start_connect, sync_verify_passphrase,
+    SyncState,
 };
 use tauri::{Manager, RunEvent};
 
@@ -83,6 +84,7 @@ pub fn run() {
             sync_pull,
             sync_cycle,
             sync_check_cloud,
+            sync_verify_passphrase,
             backup_now,
             backup_list,
             backup_get_days,

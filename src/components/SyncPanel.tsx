@@ -13,6 +13,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mismatch, setMismatch] = useState(false);
 
   async function refresh() {
     try {
@@ -33,9 +34,18 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
     try {
       const msg = await fn();
       if (typeof msg === "string") setMessage(msg);
+      setMismatch(false);
       await refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const text = e instanceof Error ? e.message : String(e);
+      const prefix = "PASSPHRASE_MISMATCH:";
+      if (text.startsWith(prefix)) {
+        setMismatch(true);
+        setError(text.slice(prefix.length).trim());
+      } else {
+        setMismatch(false);
+        setError(text);
+      }
     } finally {
       setBusy(false);
     }
@@ -54,12 +64,16 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
     });
   }
 
-  async function syncNow() {
+  async function syncNow(force = false) {
     await run(async () => {
-      const msg = await api.syncCycle(passphrase || null);
+      const msg = await api.syncCycle(passphrase || null, force);
       onSynced();
       return msg;
     });
+  }
+
+  async function testPass() {
+    await run(async () => api.syncVerifyPassphrase(passphrase || null));
   }
 
   async function checkCloud() {
@@ -254,10 +268,37 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
             </div>
           )}
 
+          {mismatch && (
+            <div className="rounded-md border border-amber-900 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+              <p>
+                This device's passphrase doesn't match the cloud file. Enter the passphrase
+                used on your other device and sync again — or, if you are deliberately changing
+                the passphrase, re-encrypt the cloud file below.
+              </p>
+              <button
+                className="btn-ghost mt-2 px-2 py-1 text-xs text-amber-200 hover:text-amber-100"
+                disabled={busy}
+                onClick={() => {
+                  const ok = window.confirm(
+                    "Re-encrypt the cloud file with this passphrase?\n\nThis replaces the cloud file. Every other device will need this passphrase to sync. Continue?"
+                  );
+                  if (ok) void syncNow(true);
+                }}
+              >
+                Re-encrypt cloud file with this passphrase
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn-primary" disabled={busy} onClick={() => void syncNow()}>
               {busy ? "Syncing…" : "Sync now"}
             </button>
+            {info.encrypt && (
+              <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => void testPass()}>
+                Test passphrase
+              </button>
+            )}
             <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => void checkCloud()}>
               Check cloud
             </button>

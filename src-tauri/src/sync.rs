@@ -1159,10 +1159,17 @@ pub fn sync_disconnect(app: tauri::AppHandle) -> Result<(), String> {
 /// Core push: snapshot → (encrypt) → upload → remember digest/rev/time.
 /// `pass_override` (from the UI) wins over the remembered passphrase.
 /// Used by the command and by the auto-push on app exit.
+///
+/// Safety guard: an encrypted push first checks that the existing cloud file
+/// decrypts with the passphrase about to be used. If it doesn't, the upload is
+/// cancelled — otherwise this device would silently lock every other device
+/// out of the data. `force` (an explicit, confirmed passphrase change) skips
+/// the guard and re-encrypts the cloud file.
 pub(crate) async fn push_snapshot(
     app: &tauri::AppHandle,
     db: &tauri::State<'_, DbState>,
     pass_override: Option<&str>,
+    force: bool,
 ) -> Result<String, String> {
     let config = load_config(app)?;
     let pass = pass_override
@@ -1180,8 +1187,28 @@ pub(crate) async fn push_snapshot(
     if encrypt && pass.is_none() {
         return Err("Enter your sync passphrase (or enable 'remember').".into());
     }
-    let blob = pack_blob(&snapshot, encrypt, pass.as_deref().unwrap_or(""))?;
     let token = access_token(&config).await?;
+    if encrypt && !force {
+        match dropbox_download(&token).await {
+            Ok((remote, _)) => {
+                let remote_encrypted = remote.len() > MAGIC.len()
+                    && &remote[..MAGIC.len()] == MAGIC
+                    && remote[MAGIC.len()] == b'1';
+                if remote_encrypted && unpack_blob(&remote, pass.as_deref().unwrap_or("")).is_err() {
+                    return Err(
+                        "PASSPHRASE_MISMATCH: This device's passphrase doesn't match the cloud \
+                         file, so the upload was cancelled to keep your other devices able to \
+                         read it. Enter the passphrase used on your other device and sync again."
+                            .to_string(),
+                    );
+                }
+            }
+            // No cloud file yet: the push below creates it.
+            Err(e) if e.starts_with("No sync file exists") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let blob = pack_blob(&snapshot, encrypt, pass.as_deref().unwrap_or(""))?;
     let rev = dropbox_upload(&token, &blob).await?;
 
     let mut updated = config;
@@ -1209,13 +1236,50 @@ pub async fn sync_push(
     app: tauri::AppHandle,
     db: tauri::State<'_, DbState>,
     passphrase: Option<String>,
+    force: Option<bool>,
 ) -> Result<String, String> {
     push_snapshot(
         &app,
         &db,
         passphrase.as_deref().filter(|p| !p.is_empty()),
+        force.unwrap_or(false),
     )
     .await
+}
+
+/// Tests whether the cloud file decrypts with a passphrase, without touching
+/// local data or sync state. Safe to call any number of times.
+#[tauri::command]
+pub async fn sync_verify_passphrase(
+    app: tauri::AppHandle,
+    passphrase: Option<String>,
+) -> Result<String, String> {
+    let config = load_config(&app)?;
+    let pass = passphrase
+        .filter(|p| !p.is_empty())
+        .or_else(|| Some(config.passphrase.clone()).filter(|p| !p.is_empty()));
+    let token = access_token(&config).await?;
+    let (blob, _) = dropbox_download(&token).await?;
+    if blob.len() < MAGIC.len() + 2 || &blob[..MAGIC.len()] != MAGIC {
+        return Err("The cloud file is not a JobTracker sync file.".into());
+    }
+    match blob[MAGIC.len()] {
+        b'0' => Ok("The cloud file is not encrypted, so there is no passphrase to check.".into()),
+        b'1' => {
+            let pass = pass.ok_or("Enter the sync passphrase to test it.")?;
+            let snapshot = unpack_blob(&blob, &pass)
+                .map_err(|_| "Wrong passphrase — the cloud file could not be decrypted with it.".to_string())?;
+            let n = snapshot
+                .get("applications")
+                .and_then(Json::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            Ok(format!(
+                "Passphrase is correct — the cloud file decrypted ({n} applications)."
+            ))
+        }
+        _ => Err("The cloud file has an unknown format.".into()),
+    }
 }
 
 /// Downloads the cloud snapshot and applies it to the local database.
@@ -1307,12 +1371,17 @@ pub async fn sync_pull(
 /// One "Sync now": pull-merge only when the cloud revision moved since our
 /// last sync, then push the merged result. Also used by the auto-sync on
 /// app exit, so both paths behave identically.
+///
+/// `force` is only set by the explicit "re-encrypt with this passphrase"
+/// confirmation in Settings; the auto-sync never forces.
 #[tauri::command]
 pub async fn sync_cycle(
     app: tauri::AppHandle,
     db: tauri::State<'_, DbState>,
     passphrase: Option<String>,
+    force: Option<bool>,
 ) -> Result<String, String> {
+    let force = force.unwrap_or(false);
     let config = load_config(&app)?;
     let mut messages: Vec<String> = Vec::new();
 
@@ -1336,7 +1405,13 @@ pub async fn sync_cycle(
         None => {}
     }
     messages.push(
-        push_snapshot(&app, &db, passphrase.as_deref().filter(|p| !p.is_empty())).await?,
+        push_snapshot(
+            &app,
+            &db,
+            passphrase.as_deref().filter(|p| !p.is_empty()),
+            force,
+        )
+        .await?,
     );
     Ok(messages.join(" "))
 }
@@ -1356,7 +1431,7 @@ pub fn auto_push_on_exit(app: &tauri::AppHandle) {
             return Ok("auto-sync skipped: encrypted but no remembered passphrase".to_string());
         }
         let db = app.state::<DbState>();
-        sync_cycle(app.clone(), db, None).await
+        sync_cycle(app.clone(), db, None, Some(false)).await
     });
     let line = match outcome {
         Ok(msg) => format!("{} auto-sync OK: {msg}", now_iso()),
