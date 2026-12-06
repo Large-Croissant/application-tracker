@@ -21,7 +21,7 @@ type SortKey =
   | "source"
   | "location"
   | "salaryAmount"
-  | "updatedAt";
+  | "lastActivityAt";
 
 const COLUMNS: { key: SortKey; label: string; className?: string }[] = [
   { key: "company", label: "Company" },
@@ -31,7 +31,7 @@ const COLUMNS: { key: SortKey; label: string; className?: string }[] = [
   { key: "source", label: "Source" },
   { key: "location", label: "Location" },
   { key: "salaryAmount", label: "Salary" },
-  { key: "updatedAt", label: "Updated" },
+  { key: "lastActivityAt", label: "Updated" },
 ];
 
 const MONTHS = [
@@ -46,10 +46,10 @@ function formatDay(value: string): string {
   return `${MONTHS[m - 1]} ${d}, ${y}`;
 }
 
-function formatTimestamp(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+/** The date to show under "Updated": the newest timeline entry that has
+ * actually happened, falling back to when the application was filed. */
+function lastActivity(app: Application): string {
+  return app.lastActivityAt ?? app.appliedAt ?? app.createdAt.slice(0, 10);
 }
 
 /** True when the follow-up date exists and has already passed. */
@@ -70,7 +70,7 @@ export default function ApplicationsTable({
   onDelete,
   onDeleteMany,
 }: Props) {
-  const [sortKey, setSortKey] = useState<SortKey>("updatedAt");
+  const [sortKey, setSortKey] = useState<SortKey>("lastActivityAt");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   /** Row id pending deletion confirmation. */
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
@@ -240,7 +240,7 @@ export default function ApplicationsTable({
                     {formatSalary(app, { compact: compactPay })}
                   </td>
                   <td className="px-3 py-2 text-zinc-500 whitespace-nowrap">
-                    {formatTimestamp(app.updatedAt)}
+                    {formatDay(lastActivity(app))}
                   </td>
                   <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                     {confirmingId === app.id ? (

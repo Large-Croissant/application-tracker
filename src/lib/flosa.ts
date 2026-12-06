@@ -107,8 +107,25 @@ export interface ParsedImport {
   input: ApplicationInput;
   /** Prebuilt timeline entries (status trail + milestone events). */
   events: ParsedEvent[];
+  /** Pasted emails found on this application's milestones. */
+  emails: ParsedEmail[];
+  /** Placeholder-only notes that were dropped (`$1a` and friends). */
+  placeholders: number;
   /** Extra info shown in the preview, not stored. */
   milestones: number;
+}
+
+/** A pasted email body found in a milestone's notes, ready to become a
+ * correspondence item instead of a wall of text inside a timeline note. */
+export interface ParsedEmail {
+  occurredAt: string;
+  /** email | call | meeting — the medium of the pasted text. */
+  kind: string;
+  body: string;
+  /** Index into `ParsedImport.events` for the milestone it was pasted onto. */
+  eventIndex: number;
+  /** Milestone name, used as the timeline note once the body moves out. */
+  label: string;
 }
 
 export interface ParseStats {
@@ -116,6 +133,12 @@ export interface ParseStats {
   byStatus: Record<string, number>;
   events: number;
   issues: string[];
+  /** Rows collapsed because they described the same company + role. */
+  mergedRows: number;
+  /** Pasted emails that can be filed as correspondence. */
+  emails: number;
+  /** Placeholder-only notes that will be dropped instead of imported. */
+  placeholders: number;
 }
 
 // ---------- Next.js flight extraction (detail pages embed milestones) ----------
@@ -306,6 +329,86 @@ export function mapStatus(
   }
 }
 
+// ---------- pasted-email detection ----------
+//
+// Flosa stores what the user pasted into a milestone's notes: usually a whole
+// acknowledgement or rejection email, with no From:/Subject: headers. Detection
+// is therefore content-based: a greeting plus a sign-off or application
+// boilerplate. Short personal notes must stay notes.
+
+const EMAIL_GREETINGS = [
+  "dear ",
+  "hello",
+  "hi ",
+  "hi!",
+  "hey",
+  "greetings",
+  "good morning",
+  "good afternoon",
+  "good evening",
+  "thank you",
+];
+
+const EMAIL_SIGNOFFS = [
+  "sincerely",
+  "best regards",
+  "kind regards",
+  "warm regards",
+  "regards,",
+  "best,",
+  "thanks,",
+  "thank you,",
+  "cheers,",
+];
+
+const EMAIL_BOILERPLATE = [
+  "thank you",
+  "thank you for",
+  "your application",
+  "we have received",
+  "we received your",
+  "we will review",
+  "we'll review",
+  "we are reviewing",
+  "unfortunately",
+  "moving forward",
+  "next steps",
+  "regret to inform",
+  "appreciate your interest",
+  "your interest in",
+  "application has been received",
+  "confirm that we have received",
+];
+
+/** True when the text is nothing but Flosa's editor placeholder tokens
+ * (`$1a`, `$1b`, …). Those are junk, not content. */
+export function isPlaceholderNote(text: string): boolean {
+  const tokens = text.trim().split(/\s+/);
+  return tokens.length > 0 && tokens.every((t) => /^\$1[a-z]$/.test(t));
+}
+
+/** Content-based check for a pasted email body. The greeting may sit after a
+ * date/address block (formal letters), so it is also looked for in the first
+ * few lines. */
+export function looksLikeEmail(text: string): boolean {
+  const body = text.trim();
+  if (body.length < 80) return false;
+  const lower = body.toLowerCase();
+  const head = lower.slice(0, 400);
+  const first = lower.split("\n").find((l) => l.trim()) ?? "";
+  const greeting =
+    EMAIL_GREETINGS.some((g) => first.startsWith(g)) ||
+    EMAIL_GREETINGS.some((g) => head.includes(`\n${g}`));
+  const signoff = EMAIL_SIGNOFFS.some((s) => lower.includes(s));
+  const boiler = EMAIL_BOILERPLATE.filter((b) => lower.includes(b)).length;
+  const hasAddress = /[\w.+-]+@[\w-]+\.[\w.]+/.test(lower);
+  return (
+    (greeting && (boiler >= 1 || signoff || hasAddress)) ||
+    boiler >= 2 ||
+    (hasAddress && boiler >= 1)
+  );
+}
+
 /** Composes an event note: milestone name, then the user's pasted content
  * (acknowledgement emails, interview notes, …) as readable text below it. */
 function eventNote(u: FlosaUpdate): string {
@@ -348,8 +451,10 @@ function buildEvents(
   updates: FlosaUpdate[],
   appliedAt: string | null,
   finalStatus: string,
-): ParsedEvent[] {
+): { events: ParsedEvent[]; emails: ParsedEmail[]; placeholders: number } {
   const events: ParsedEvent[] = [];
+  const emails: ParsedEmail[] = [];
+  let placeholders = 0;
   const live = updates
     .filter((u) => !u.cancelled)
     .sort((a, b) => a.datetime - b.datetime);
@@ -369,7 +474,25 @@ function buildEvents(
   // and the ones that mark a stage also drive the status trail. Chronological.
   for (const u of live) {
     const ev = milestoneEvent(u);
-    if (ev) events.push(ev);
+    if (ev) {
+      const body = u.notes ? htmlToText(String(u.notes)) : "";
+      if (body && isPlaceholderNote(body)) {
+        // Flosa's editor leaves bare `$1a` tokens behind — drop them.
+        ev.note = u.name;
+        placeholders++;
+      } else if (body && looksLikeEmail(body)) {
+        // Keep the full text on the event for now; the import panel decides
+        // whether it moves into a correspondence item.
+        emails.push({
+          occurredAt: ev.occurredAt,
+          kind: ev.kind === "call" || ev.kind === "meeting" ? ev.kind : "email",
+          body,
+          eventIndex: events.length,
+          label: u.name,
+        });
+      }
+      events.push(ev);
+    }
     const when = epochToIsoTime(u.datetime) ?? "";
     if (!when) continue;
     if (/acknowledg/i.test(u.name)) change("acknowledged", when);
@@ -397,7 +520,74 @@ function buildEvents(
       });
     }
   }
-  return events;
+  return { events, emails, placeholders };
+}
+
+// ---------- duplicate handling ----------
+
+/** Case/punctuation/whitespace-insensitive "same company + role" key. */
+export function companyRoleKey(company: string, role: string): string {
+  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return `${norm(company)}\u0001${norm(role)}`;
+}
+
+/** Folds a duplicate row into the one already collected: earliest applied
+ * date, empty fields filled, and the timeline unioned (no repeated events). */
+function mergeParsedInto(base: ParsedImport, extra: ParsedImport) {
+  // The later application attempt describes where things stand, so its status
+  // wins; the earliest date is still what the row is dated by.
+  const newer =
+    extra.input.appliedAt != null &&
+    (base.input.appliedAt == null || extra.input.appliedAt > base.input.appliedAt);
+  const status = newer ? extra.input.status : base.input.status;
+  const dates = [base.input.appliedAt, extra.input.appliedAt]
+    .filter((d): d is string => Boolean(d))
+    .sort();
+  if (dates.length) base.input.appliedAt = dates[0];
+  base.input.status = status;
+
+  if (!base.input.postingUrl && extra.input.postingUrl) base.input.postingUrl = extra.input.postingUrl;
+  if (!base.input.location && extra.input.location) base.input.location = extra.input.location;
+  if (!base.input.workMode && extra.input.workMode) base.input.workMode = extra.input.workMode;
+  if (!base.input.salaryPeriod && extra.input.salaryPeriod) base.input.salaryPeriod = extra.input.salaryPeriod;
+  if (base.input.salaryAmount == null && extra.input.salaryAmount != null) {
+    base.input.salaryAmount = extra.input.salaryAmount;
+  }
+  if (base.input.salaryAmountMax == null && extra.input.salaryAmountMax != null) {
+    base.input.salaryAmountMax = extra.input.salaryAmountMax;
+  }
+  if (!base.input.contactName && extra.input.contactName) base.input.contactName = extra.input.contactName;
+  if (!base.input.contactEmail && extra.input.contactEmail) base.input.contactEmail = extra.input.contactEmail;
+  if (!base.input.postingText && extra.input.postingText) base.input.postingText = extra.input.postingText;
+  const extraNotes = extra.input.notes.trim();
+  if (extraNotes) {
+    if (!base.input.notes.trim()) base.input.notes = extra.input.notes;
+    else if (!base.input.notes.includes(extraNotes)) {
+      base.input.notes = `${base.input.notes.trimEnd()}\n\n${extraNotes}`;
+    }
+  }
+
+  const seen = new Set(base.events.map((e) => `${e.occurredAt}|${e.kind}|${e.note}`));
+  // Emails point at events by index, so keep the association by object while
+  // the two timelines are folded together and re-sorted.
+  const emailForEvent = new Map<ParsedEvent, ParsedEmail>();
+  for (const m of base.emails) emailForEvent.set(base.events[m.eventIndex], m);
+  for (const m of extra.emails) emailForEvent.set(extra.events[m.eventIndex], m);
+  for (const ev of extra.events) {
+    const key = `${ev.occurredAt}|${ev.kind}|${ev.note}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      base.events.push(ev);
+    }
+  }
+  base.events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  base.emails = [];
+  base.events.forEach((ev, index) => {
+    const mail = emailForEvent.get(ev);
+    if (mail) base.emails.push({ ...mail, eventIndex: index });
+  });
+  base.placeholders += extra.placeholders;
+  base.milestones = Math.max(base.milestones, extra.milestones);
 }
 
 // ---------- top-level parse ----------
@@ -408,8 +598,6 @@ export function parseFlosaFile(raw: FlosaFile): {
 } {
   const issues: string[] = [];
   const items: ParsedImport[] = [];
-  const byStatus: Record<string, number> = {};
-  let events = 0;
 
   const updatesFor = (app: FlosaApp): FlosaUpdate[] => {
     const d = raw.details?.find((x) => x.id === app.id);
@@ -426,7 +614,6 @@ export function parseFlosaFile(raw: FlosaFile): {
     const appliedAt = epochToIso(app.date);
     const updates = updatesFor(app);
     const { status, why } = mapStatus(app.status, updates);
-    byStatus[status] = (byStatus[status] ?? 0) + 1;
 
     // The user's own notes from Flosa (pasted email contents etc.).
     const detail = raw.details?.find((x) => x.id === app.id);
@@ -457,8 +644,53 @@ export function parseFlosaFile(raw: FlosaFile): {
       nextFollowupAt: null,
     };
     const built = buildEvents(updates, appliedAt, status);
-    events += built.length;
-    items.push({ input, events: built, milestones: updates.filter((u) => !u.cancelled).length });
+    items.push({
+      input,
+      events: built.events,
+      emails: built.emails,
+      placeholders: built.placeholders,
+      milestones: updates.filter((u) => !u.cancelled).length,
+    });
   }
-  return { items, stats: { total: items.length, byStatus, events, issues } };
+
+  // The same job can exist twice in Flosa (re-applied, duplicate record).
+  // Collapse rows with the same company + role so the tracker doesn't get two
+  // copies; the merged row keeps the earliest date and the union of events.
+  const byKey = new Map<string, ParsedImport>();
+  const unique: ParsedImport[] = [];
+  let mergedRows = 0;
+  for (const item of items) {
+    const key = companyRoleKey(item.input.company, item.input.role);
+    const first = byKey.get(key);
+    if (!first) {
+      byKey.set(key, item);
+      unique.push(item);
+      continue;
+    }
+    mergedRows++;
+    mergeParsedInto(first, item);
+  }
+
+  const byStatus: Record<string, number> = {};
+  let uniqueEvents = 0;
+  let emails = 0;
+  let placeholders = 0;
+  for (const item of unique) {
+    byStatus[item.input.status] = (byStatus[item.input.status] ?? 0) + 1;
+    uniqueEvents += item.events.length;
+    emails += item.emails.length;
+    placeholders += item.placeholders;
+  }
+  return {
+    items: unique,
+    stats: {
+      total: unique.length,
+      byStatus,
+      events: uniqueEvents,
+      issues,
+      mergedRows,
+      emails,
+      placeholders,
+    },
+  };
 }

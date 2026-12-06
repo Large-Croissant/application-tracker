@@ -84,6 +84,47 @@ export function statusMeta(value: string) {
   );
 }
 
+export interface ImportResult {
+  imported: number;
+  events: number;
+  replaced: number;
+  merged: number;
+  mergedEvents: number;
+  /** Pasted emails filed as correspondence. */
+  emails: number;
+}
+
+/** Result of the one-off conversion of email-like notes on existing rows. */
+export interface EmailConversionReport {
+  dryRun: boolean;
+  /** Timeline entries that became (or would become) correspondence items. */
+  emails: number;
+  /** Placeholder-only notes that were (or would be) cleaned up. */
+  placeholders: number;
+  /** Applications touched. */
+  applications: number;
+}
+
+/** An incoming import row that already exists in the tracker. */
+export interface DuplicateMatch {
+  /** Index into the batch's applications array. */
+  index: number;
+  appId: number;
+  company: string;
+  role: string;
+  status: string;
+  appliedAt: string | null;
+  source: string;
+  matchedBy: "companyRole" | "postingUrl";
+  /** True when the existing row came from an earlier Flosa import. */
+  sameSource: boolean;
+}
+
+export interface DuplicateReport {
+  matches: DuplicateMatch[];
+  checked: number;
+}
+
 export interface Application {
   id: number;
   company: string;
@@ -106,6 +147,8 @@ export interface Application {
   nextFollowupAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Newest past timeline entry — what the "Updated" column shows. */
+  lastActivityAt: string | null;
 }
 
 export interface ApplicationInput {

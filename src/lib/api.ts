@@ -6,7 +6,10 @@ import type {
   ApplicationInput,
   AnswerInput,
   CorrespondenceInput,
+  DuplicateReport,
+  EmailConversionReport,
   EventInput,
+  ImportResult,
   PreparedAnswer,
   ProfileField,
   ReferenceContact,
@@ -85,8 +88,20 @@ export function seedSampleData(): Promise<number> {
 export function importApplications(
   applications: unknown[],
   replace: boolean,
-): Promise<{ imported: number; events: number; replaced: number }> {
-  return invoke("import_applications", { batch: { applications, replace } });
+  merges: unknown[] = [],
+): Promise<ImportResult> {
+  return invoke("import_applications", { batch: { applications, replace, merges } });
+}
+
+/** Which incoming rows already exist in the tracker (read-only check). */
+export function importDuplicateReport(applications: unknown[]): Promise<DuplicateReport> {
+  return invoke("import_duplicate_report", { batch: { applications } });
+}
+
+/** Converts email-like notes on already-imported applications into
+ * correspondence. Dry run only counts. */
+export function convertEmailNotes(dryRun: boolean): Promise<EmailConversionReport> {
+  return invoke("convert_email_notes", { dryRun });
 }
 
 /** Removes the sample applications again (matched by their prefix). */

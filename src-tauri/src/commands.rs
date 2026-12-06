@@ -2,10 +2,12 @@ use crate::db::{
     in_transaction, now_iso, record_tombstones, tombstone_app_tree, tombstone_by_ids, DbState,
 };
 use crate::models::{
-    Application, ApplicationCorrespondence, ApplicationEvent, ApplicationInput,
-    CorrespondenceInput, EventInput, ImportBatch, ImportResult, PreparedAnswer, ProfileField,
-    ReferenceContact, AnswerInput, ReferenceInput, ResumeInput, ResumeVersion,
+    AnswerInput, Application, ApplicationCorrespondence, ApplicationEvent, ApplicationInput,
+    CorrespondenceInput, DuplicateMatch, DuplicateReport, EmailConversionReport, EventInput,
+    ImportApplicationInput, ImportBatch, ImportMerge, ImportResult, PreparedAnswer, ProfileField,
+    ReferenceContact, ReferenceInput, ResumeInput, ResumeVersion,
 };
+use std::collections::{HashMap, HashSet};
 use std::sync::MutexGuard;
 use rusqlite::{params, Connection, Row};
 use tauri::State;
@@ -48,6 +50,7 @@ fn application_from_row(row: &Row) -> rusqlite::Result<Application> {
         next_followup_at: row.get("next_followup_at")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
+        last_activity_at: row.get("last_activity_at")?,
     })
 }
 
@@ -71,9 +74,19 @@ fn event_kind_valid(kind: &str) -> bool {
     )
 }
 
+/// Every application read goes through this projection so `last_activity_at`
+/// is available: the newest timeline entry that isn't still in the future.
+const APPLICATION_SELECT: &str = "SELECT a.*, (
+        SELECT MAX(substr(e.occurred_at, 1, 10))
+        FROM application_events e
+        WHERE e.application_id = a.id
+          AND substr(e.occurred_at, 1, 10) <= date('now', 'localtime')
+    ) AS last_activity_at
+    FROM applications a";
+
 fn fetch_application(conn: &Connection, id: i64) -> rusqlite::Result<Application> {
     conn.query_row(
-        "SELECT * FROM applications WHERE id = ?1",
+        &format!("{APPLICATION_SELECT} WHERE a.id = ?1"),
         params![id],
         application_from_row,
     )
@@ -213,7 +226,9 @@ fn validate(input: &ApplicationInput) -> Result<(), String> {
 pub fn list_applications(state: State<DbState>) -> Result<Vec<Application>, String> {
     let conn = lock_db(&state)?;
     let mut stmt = conn
-        .prepare("SELECT * FROM applications ORDER BY created_at DESC, id DESC")
+        .prepare(&format!(
+            "{APPLICATION_SELECT} ORDER BY a.created_at DESC, a.id DESC"
+        ))
         .map_err(err_msg)?;
     let rows = stmt.query_map([], application_from_row).map_err(err_msg)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err_msg)
@@ -873,6 +888,508 @@ pub fn delete_sample_data(state: State<DbState>) -> Result<usize, String> {
     .map_err(err_msg)
 }
 
+// ---------- Flosa import: duplicate detection + merge ----------
+
+/// Case/punctuation/whitespace-insensitive form of a string, so
+/// "Acme, Inc." and "acme inc" compare equal.
+fn norm_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending_space = false;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.extend(ch.to_lowercase());
+        } else {
+            pending_space = true;
+        }
+    }
+    out
+}
+
+fn company_role_key(company: &str, role: &str) -> String {
+    format!("{}\u{1}{}", norm_text(company), norm_text(role))
+}
+
+/// Host + path of a posting URL, ignoring scheme, `www.`, tracking query
+/// strings, fragments and a trailing slash.
+fn url_key(url: &str) -> String {
+    let mut s = url.trim().to_lowercase();
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    if let Some(rest) = s.strip_prefix("www.") {
+        s = rest.to_string();
+    }
+    if let Some(i) = s.find(['?', '#']) {
+        s.truncate(i);
+    }
+    while s.ends_with('/') {
+        s.pop();
+    }
+    s
+}
+
+/// Pure matching pass, kept separate from the command so the rules can be
+/// tested without a database.
+fn find_duplicates(
+    existing: &[Application],
+    incoming: &[ImportApplicationInput],
+) -> Vec<DuplicateMatch> {
+    let mut by_key: HashMap<String, &Application> = HashMap::new();
+    let mut by_url: HashMap<String, &Application> = HashMap::new();
+    for app in existing {
+        by_key
+            .entry(company_role_key(&app.company, &app.role))
+            .or_insert(app);
+        let uk = url_key(&app.posting_url);
+        if uk.len() > 10 {
+            by_url.entry(uk).or_insert(app);
+        }
+    }
+
+    let mut matches = Vec::new();
+    for (index, item) in incoming.iter().enumerate() {
+        let key = company_role_key(&item.app.company, &item.app.role);
+        let mut hit = by_key.get(&key).map(|a| (*a, "companyRole"));
+        if hit.is_none() {
+            let uk = url_key(&item.app.posting_url);
+            if uk.len() > 10 {
+                hit = by_url.get(&uk).map(|a| (*a, "postingUrl"));
+            }
+        }
+        if let Some((app, matched_by)) = hit {
+            matches.push(DuplicateMatch {
+                index,
+                app_id: app.id,
+                company: app.company.clone(),
+                role: app.role.clone(),
+                status: app.status.clone(),
+                applied_at: app.applied_at.clone(),
+                source: app.source.clone(),
+                matched_by: matched_by.to_string(),
+                same_source: app.source == "Flosa import",
+            });
+        }
+    }
+    matches
+}
+
+/// Reports which incoming rows already exist in the tracker, so the preview can
+/// offer merge / skip / import-as-new per row. Read-only.
+#[tauri::command]
+pub fn import_duplicate_report(
+    batch: ImportBatch,
+    state: State<DbState>,
+) -> Result<DuplicateReport, String> {
+    let conn = lock_db(&state)?;
+    let mut stmt = conn.prepare(APPLICATION_SELECT).map_err(err_msg)?;
+    let mut existing: Vec<Application> = stmt
+        .query_map([], application_from_row)
+        .map_err(err_msg)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(err_msg)?;
+    // Prefer a row the user created by hand over an earlier Flosa import, and
+    // the most recently touched row among equals.
+    existing.sort_by(|a, b| {
+        (a.source == "Flosa import")
+            .cmp(&(b.source == "Flosa import"))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    Ok(DuplicateReport {
+        checked: batch.applications.len(),
+        matches: find_duplicates(&existing, &batch.applications),
+    })
+}
+
+// ---------- pasted-email detection (mirrors src/lib/flosa.ts) ----------
+//
+// Flosa stores what the user pasted into a milestone's notes: usually a whole
+// acknowledgement or rejection email, with no From:/Subject: headers. Detection
+// is content-based: a greeting plus a sign-off or application boilerplate.
+
+const EMAIL_GREETINGS: [&str; 10] = [
+    "dear ",
+    "hello",
+    "hi ",
+    "hi!",
+    "hey",
+    "greetings",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "thank you",
+];
+
+const EMAIL_SIGNOFFS: [&str; 9] = [
+    "sincerely",
+    "best regards",
+    "kind regards",
+    "warm regards",
+    "regards,",
+    "best,",
+    "thanks,",
+    "thank you,",
+    "cheers,",
+];
+
+const EMAIL_BOILERPLATE: [&str; 16] = [
+    "thank you",
+    "thank you for",
+    "your application",
+    "we have received",
+    "we received your",
+    "we will review",
+    "we'll review",
+    "we are reviewing",
+    "unfortunately",
+    "moving forward",
+    "next steps",
+    "regret to inform",
+    "appreciate your interest",
+    "your interest in",
+    "application has been received",
+    "confirm that we have received",
+];
+
+/// True when the text is nothing but Flosa's editor placeholder tokens
+/// (`$1a`, `$1b`, …). Those are junk, not content.
+fn is_placeholder_note(text: &str) -> bool {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    !tokens.is_empty()
+        && tokens.iter().all(|t| {
+            let b = t.as_bytes();
+            b.len() == 3 && b[0] == b'$' && b[1] == b'1' && b[2].is_ascii_lowercase()
+        })
+}
+
+fn looks_like_email(text: &str) -> bool {
+    let body = text.trim();
+    if body.chars().count() < 80 {
+        return false;
+    }
+    let lower = body.to_lowercase();
+    let head: String = lower.chars().take(400).collect();
+    let first = lower.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let greeting = EMAIL_GREETINGS.iter().any(|g| first.starts_with(g))
+        || EMAIL_GREETINGS
+            .iter()
+            .any(|g| head.contains(&format!("\n{g}")));
+    let signoff = EMAIL_SIGNOFFS.iter().any(|s| lower.contains(s));
+    let boiler = EMAIL_BOILERPLATE
+        .iter()
+        .filter(|b| lower.contains(*b))
+        .count();
+    let has_address = lower
+        .split_whitespace()
+        .any(|w| w.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.')));
+    (greeting && (boiler >= 1 || signoff || has_address)) || boiler >= 2 || (has_address && boiler >= 1)
+}
+
+/// Splits an imported event note into the milestone label and the pasted text
+/// below it — the importer writes "label\n\nbody".
+fn split_imported_note(note: &str) -> Option<(&str, &str)> {
+    let (label, body) = note.split_once("\n\n")?;
+    let label = label.trim();
+    let body = body.trim();
+    (!label.is_empty() && !body.is_empty()).then_some((label, body))
+}
+
+/// One in-place fix for an already-imported timeline entry.
+enum NoteFix {
+    /// Placeholder-only note: keep the milestone label, drop the junk.
+    Placeholder {
+        event_id: i64,
+        app_id: i64,
+        label: String,
+    },
+    /// Pasted email: move the body into correspondence, label the event.
+    Email {
+        event_id: i64,
+        app_id: i64,
+        occurred_at: String,
+        kind: String,
+        label: String,
+        body: String,
+    },
+}
+
+/// Decides what to do with each already-imported event note. Pure, so the
+/// dry-run count and the real pass can share it.
+fn plan_note_fixes(rows: &[(i64, i64, String, String, String)]) -> Vec<NoteFix> {
+    let mut fixes = Vec::new();
+    for (event_id, app_id, occurred_at, kind, note) in rows {
+        let Some((label, body)) = split_imported_note(note) else {
+            continue;
+        };
+        if is_placeholder_note(body) {
+            fixes.push(NoteFix::Placeholder {
+                event_id: *event_id,
+                app_id: *app_id,
+                label: label.to_string(),
+            });
+        } else if looks_like_email(body) {
+            let mail_kind = if correspondence_kind_valid(kind) {
+                kind.clone()
+            } else {
+                "email".to_string()
+            };
+            fixes.push(NoteFix::Email {
+                event_id: *event_id,
+                app_id: *app_id,
+                occurred_at: occurred_at.clone(),
+                kind: mail_kind,
+                label: label.to_string(),
+                body: body.to_string(),
+            });
+        }
+    }
+    fixes
+}
+
+/// Applies the planned fixes inside one transaction.
+fn apply_note_fixes(conn: &Connection, fixes: &[NoteFix]) -> rusqlite::Result<()> {
+    for fix in fixes {
+        match fix {
+            NoteFix::Placeholder { event_id, label, .. } => {
+                conn.execute(
+                    "UPDATE application_events SET note = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![label, now_iso(), event_id],
+                )?;
+            }
+            NoteFix::Email {
+                event_id,
+                app_id,
+                occurred_at,
+                kind,
+                label,
+                body,
+            } => {
+                let correspondence_id =
+                    insert_correspondence(conn, *app_id, kind, occurred_at, None, body)?;
+                conn.execute(
+                    "UPDATE application_events
+                     SET note = ?1, correspondence_id = ?2, updated_at = ?3
+                     WHERE id = ?4",
+                    params![label, correspondence_id, now_iso(), event_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Merges one incoming row into an existing application: fills only fields
+/// that are empty locally, appends notes that aren't already there, and adds
+/// only the timeline events the target doesn't have. An email that supersedes
+/// an older entry (body still inside the note) upgrades that entry in place
+/// instead of adding a duplicate. The local status, source, created date and
+/// all existing content are never overwritten or removed.
+/// Returns (events added, emails filed).
+fn merge_import_row(conn: &Connection, merge: &ImportMerge) -> rusqlite::Result<(usize, usize)> {
+    let existing = fetch_application(conn, merge.target_id)?;
+    let incoming = &merge.item.app;
+    let incoming_notes = incoming.notes.trim();
+    let notes = if incoming_notes.is_empty() || existing.notes.contains(incoming_notes) {
+        existing.notes.clone()
+    } else if existing.notes.trim().is_empty() {
+        incoming.notes.clone()
+    } else {
+        format!("{}\n\n{}", existing.notes.trim_end(), incoming_notes)
+    };
+    conn.execute(
+        "UPDATE applications SET
+            posting_url       = CASE WHEN posting_url       = '' THEN ?1 ELSE posting_url END,
+            location          = CASE WHEN location          = '' THEN ?2 ELSE location END,
+            work_mode         = CASE WHEN work_mode         = '' THEN ?3 ELSE work_mode END,
+            contact_name      = CASE WHEN contact_name      = '' THEN ?4 ELSE contact_name END,
+            contact_email     = CASE WHEN contact_email     = '' THEN ?5 ELSE contact_email END,
+            posting_text      = CASE WHEN posting_text      = '' THEN ?6 ELSE posting_text END,
+            salary_amount     = COALESCE(salary_amount, ?7),
+            salary_amount_max = COALESCE(salary_amount_max, ?8),
+            salary_period     = CASE WHEN salary_period     = '' THEN ?9 ELSE salary_period END,
+            applied_at        = COALESCE(applied_at, ?10),
+            next_followup_at  = COALESCE(next_followup_at, ?11),
+            notes = ?12,
+            updated_at = ?13
+         WHERE id = ?14",
+        params![
+            incoming.posting_url,
+            incoming.location,
+            incoming.work_mode,
+            incoming.contact_name,
+            incoming.contact_email,
+            incoming.posting_text,
+            incoming.salary_amount,
+            incoming.salary_amount_max,
+            incoming.salary_period,
+            incoming.applied_at,
+            incoming.next_followup_at,
+            notes,
+            now_iso(),
+            merge.target_id,
+        ],
+    )?;
+
+    // Existing timeline, with the ids and link state needed to upgrade entries.
+    let existing_events: Vec<(i64, String, String, String, Option<i64>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, occurred_at, kind, note, correspondence_id
+             FROM application_events WHERE application_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![merge.target_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let email_indexes: HashSet<usize> = merge
+        .item
+        .correspondence
+        .iter()
+        .filter_map(|m| m.event_index)
+        .collect();
+    let mut linked: HashSet<i64> = existing_events
+        .iter()
+        .filter_map(|(id, _, _, _, correspondence_id)| correspondence_id.map(|_| *id))
+        .collect();
+
+    let mut event_ids: Vec<Option<i64>> = vec![None; merge.item.events.len()];
+    let mut added = 0_usize;
+    for (index, ev) in merge.item.events.iter().enumerate() {
+        if let Some(row) = existing_events.iter().find(|(_, at, kind, note, _)| {
+            *at == ev.occurred_at && *kind == ev.kind && *note == ev.note
+        }) {
+            event_ids[index] = Some(row.0);
+            continue;
+        }
+        // An old-style entry (label + full body in the note) that this email
+        // supersedes: relabel it in place rather than adding a second entry.
+        if email_indexes.contains(&index)
+            && let Some(row) = existing_events.iter().find(|(_, at, kind, note, _)| {
+                *at == ev.occurred_at && *kind == ev.kind && note.starts_with(&ev.note)
+            })
+        {
+            conn.execute(
+                "UPDATE application_events SET note = ?1, updated_at = ?2 WHERE id = ?3",
+                params![ev.note, now_iso(), row.0],
+            )?;
+            event_ids[index] = Some(row.0);
+            continue;
+        }
+        event_ids[index] = Some(insert_event(
+            conn,
+            merge.target_id,
+            &ev.occurred_at,
+            &ev.kind,
+            &ev.note,
+        )?);
+        added += 1;
+    }
+
+    let mut emails = 0_usize;
+    for mail in &merge.item.correspondence {
+        let body = mail.body.trim();
+        if body.is_empty() || mail.occurred_at.trim().is_empty() {
+            continue;
+        }
+        let event_id = mail
+            .event_index
+            .and_then(|i| event_ids.get(i).copied().flatten());
+        // The target already links this entry to an email: nothing to do.
+        if event_id.is_some_and(|id| linked.contains(&id)) {
+            continue;
+        }
+        let already = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM application_correspondence
+                           WHERE application_id = ?1 AND occurred_at = ?2 AND body = ?3)",
+            params![merge.target_id, mail.occurred_at, mail.body],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if already {
+            continue;
+        }
+        let kind = if correspondence_kind_valid(&mail.kind) {
+            mail.kind.as_str()
+        } else {
+            "email"
+        };
+        let id = insert_correspondence(conn, merge.target_id, kind, &mail.occurred_at, None, body)?;
+        if let Some(event_id) = event_id {
+            conn.execute(
+                "UPDATE application_events SET correspondence_id = ?1 WHERE id = ?2",
+                params![id, event_id],
+            )?;
+            linked.insert(event_id);
+        }
+        emails += 1;
+    }
+    Ok((added, emails))
+}
+
+/// Writes one import row — application, timeline, pasted emails — and sets the
+/// real-history timestamps. Returns (events written, emails filed).
+fn insert_import_row(
+    conn: &Connection,
+    item: &ImportApplicationInput,
+) -> rusqlite::Result<(usize, usize)> {
+    let id = insert_application(conn, &item.app)?;
+
+    // Real-history timestamps: applied date as creation, latest event (or the
+    // applied date) as last update. Dates are `YYYY-MM-DD`.
+    let created_at = item
+        .app
+        .applied_at
+        .clone()
+        .unwrap_or_else(now_iso)
+        .split('T')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let mut latest = created_at.clone();
+    let mut event_ids: Vec<i64> = Vec::with_capacity(item.events.len());
+    for ev in &item.events {
+        let d = ev.occurred_at.split('T').next().unwrap_or("").to_string();
+        if d.as_str() > latest.as_str() {
+            latest = d;
+        }
+        event_ids.push(insert_event(conn, id, &ev.occurred_at, &ev.kind, &ev.note)?);
+    }
+
+    // Pasted emails: stored as correspondence and linked to the milestone
+    // entry they were pasted onto.
+    let mut emails = 0_usize;
+    for mail in &item.correspondence {
+        if mail.body.trim().is_empty() || mail.occurred_at.trim().is_empty() {
+            continue;
+        }
+        let kind = if correspondence_kind_valid(&mail.kind) {
+            mail.kind.as_str()
+        } else {
+            "email"
+        };
+        let correspondence_id =
+            insert_correspondence(conn, id, kind, &mail.occurred_at, None, &mail.body)?;
+        if let Some(event_id) = mail.event_index.and_then(|i| event_ids.get(i).copied()) {
+            conn.execute(
+                "UPDATE application_events SET correspondence_id = ?1 WHERE id = ?2",
+                params![correspondence_id, event_id],
+            )?;
+        }
+        emails += 1;
+    }
+
+    let stamp = |d: &str| format!("{d}T00:00:00.000Z");
+    conn.execute(
+        "UPDATE applications SET created_at = ?1, updated_at = ?2 WHERE id = ?3",
+        params![stamp(&created_at), stamp(&latest), id],
+    )?;
+    Ok((event_ids.len(), emails))
+}
+
 /// Imports a batch of applications with prebuilt timeline events in one
 /// transaction — used by the Flosa import. Nothing partial is written: any
 /// invalid row aborts the whole batch.
@@ -896,6 +1413,7 @@ pub fn import_applications(
     }
     let mut imported = 0_usize;
     let mut events_total = 0_usize;
+    let mut emails_total = 0_usize;
     for (i, item) in batch.applications.iter().enumerate() {
         if item.app.company.trim().is_empty() || item.app.role.trim().is_empty() {
             return Err(format!(
@@ -915,38 +1433,104 @@ pub fn import_applications(
                 return Err(format!("Import row {} has an event with no date.", i + 1));
             }
         }
-        let id = insert_application(&tx, &item.app).map_err(err_msg)?;
+        let (events_added, emails_added) = insert_import_row(&tx, item).map_err(err_msg)?;
         imported += 1;
+        events_total += events_added;
+        emails_total += emails_added;
+    }
 
-        // Real-history timestamps: applied date as creation, latest event
-        // (or the applied date) as last update. Dates are `YYYY-MM-DD`.
-        let created_at = item
-            .app
-            .applied_at
-            .clone()
-            .unwrap_or_else(now_iso)
-            .split('T')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let mut latest = created_at.clone();
-        for ev in &item.events {
-            let d = ev.occurred_at.split('T').next().unwrap_or("").to_string();
-            if d.as_str() > latest.as_str() {
-                latest = d;
+    // Rows the user chose to merge into applications they already have.
+    let mut merged = 0_usize;
+    let mut merged_events = 0_usize;
+    for merge in &batch.merges {
+        for ev in &merge.item.events {
+            if !event_kind_valid(&ev.kind) {
+                return Err(format!(
+                    "A merged row has unknown event kind '{}'.",
+                    ev.kind
+                ));
             }
-            insert_event(&tx, id, &ev.occurred_at, &ev.kind, &ev.note).map_err(err_msg)?;
-            events_total += 1;
+            if ev.occurred_at.trim().is_empty() {
+                return Err("A merged row has an event with no date.".into());
+            }
         }
-        let stamp = |d: &str| format!("{d}T00:00:00.000Z");
-        tx.execute(
-            "UPDATE applications SET created_at = ?1, updated_at = ?2 WHERE id = ?3",
-            params![stamp(&created_at), stamp(&latest), id],
-        )
-        .map_err(err_msg)?;
+        let (events_added, emails_added) = merge_import_row(&tx, merge).map_err(|e| {
+            format!(
+                "Could not merge into application {} (it may have been deleted): {e}",
+                merge.target_id
+            )
+        })?;
+        merged_events += events_added;
+        emails_total += emails_added;
+        merged += 1;
     }
     tx.commit().map_err(err_msg)?;
-    Ok(ImportResult { imported, events: events_total, replaced })
+    Ok(ImportResult {
+        imported,
+        events: events_total,
+        replaced,
+        merged,
+        merged_events,
+        emails: emails_total,
+    })
+}
+
+/// Converts email-like notes on already-imported applications into proper
+/// correspondence items: the body moves out of the timeline note, the entry
+/// keeps its milestone label, and placeholder-only notes are cleaned up.
+/// `dry_run` only counts. Only applications imported from Flosa are touched.
+#[tauri::command]
+pub fn convert_email_notes(
+    dry_run: bool,
+    state: State<DbState>,
+) -> Result<EmailConversionReport, String> {
+    let conn = lock_db(&state)?;
+    let rows: Vec<(i64, i64, String, String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.id, e.application_id, e.occurred_at, e.kind, e.note
+                 FROM application_events e
+                 JOIN applications a ON a.id = e.application_id
+                 WHERE a.source = 'Flosa import'
+                   AND e.correspondence_id IS NULL
+                   AND e.kind IN ('email', 'call', 'meeting', 'note')",
+            )
+            .map_err(err_msg)?;
+        let mapped = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map_err(err_msg)?;
+        mapped.collect::<rusqlite::Result<_>>().map_err(err_msg)?
+    };
+    let fixes = plan_note_fixes(&rows);
+
+    let mut emails = 0_usize;
+    let mut placeholders = 0_usize;
+    let mut applications = HashSet::new();
+    for fix in &fixes {
+        match fix {
+            NoteFix::Placeholder { app_id, .. } => {
+                placeholders += 1;
+                applications.insert(*app_id);
+            }
+            NoteFix::Email { app_id, .. } => {
+                emails += 1;
+                applications.insert(*app_id);
+            }
+        }
+    }
+
+    if !dry_run && !fixes.is_empty() {
+        in_transaction(&conn, |c| apply_note_fixes(c, &fixes)).map_err(err_msg)?;
+    }
+
+    Ok(EmailConversionReport {
+        dry_run,
+        emails,
+        placeholders,
+        applications: applications.len(),
+    })
 }
 
 // ---------- Vault: profile, references, answers, resumes ----------
@@ -1304,4 +1888,421 @@ pub fn delete_resume(id: i64, state: State<DbState>) -> Result<bool, String> {
     })
     .map_err(err_msg)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::migrate;
+    use crate::models::{ImportCorrespondenceInput, ImportEventInput};
+
+    fn test_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn
+    }
+
+    fn app_input(company: &str, role: &str) -> ApplicationInput {
+        ApplicationInput {
+            company: company.to_string(),
+            role: role.to_string(),
+            status: "applied".to_string(),
+            source: String::new(),
+            posting_url: String::new(),
+            location: String::new(),
+            work_mode: String::new(),
+            salary_amount: None,
+            salary_amount_max: None,
+            salary_currency: "USD".to_string(),
+            salary_period: String::new(),
+            contact_name: String::new(),
+            contact_email: String::new(),
+            notes: String::new(),
+            posting_text: String::new(),
+            applied_at: None,
+            next_followup_at: None,
+        }
+    }
+
+    fn app_row(id: i64, company: &str, role: &str, source: &str) -> Application {
+        Application {
+            id,
+            company: company.to_string(),
+            role: role.to_string(),
+            status: "applied".to_string(),
+            source: source.to_string(),
+            posting_url: String::new(),
+            location: String::new(),
+            work_mode: String::new(),
+            salary_amount: None,
+            salary_amount_max: None,
+            salary_currency: "USD".to_string(),
+            salary_period: String::new(),
+            contact_name: String::new(),
+            contact_email: String::new(),
+            notes: String::new(),
+            posting_text: String::new(),
+            applied_at: None,
+            next_followup_at: None,
+            created_at: "2026-01-01T00:00:00.000Z".to_string(),
+            updated_at: "2026-01-01T00:00:00.000Z".to_string(),
+            last_activity_at: None,
+        }
+    }
+
+    #[test]
+    fn keys_ignore_case_punctuation_and_url_noise() {
+        assert_eq!(
+            company_role_key("Acme, Inc.", "Sr. Engineer"),
+            company_role_key("acme inc", "sr engineer")
+        );
+        assert_ne!(
+            company_role_key("Acme", "Engineer"),
+            company_role_key("Acme", "Manager")
+        );
+        assert_eq!(
+            url_key("https://www.acme.test/jobs/1/?utm=x#top"),
+            url_key("http://acme.test/jobs/1")
+        );
+    }
+
+    #[test]
+    fn duplicates_are_found_by_company_role_or_posting_url() {
+        let mut existing = app_row(7, "Acme, Inc.", "Senior Engineer", "LinkedIn");
+        existing.posting_url = "https://acme.test/jobs/1".to_string();
+
+        let by_name = app_input("acme inc", "senior engineer");
+        let mut by_url = app_input("Acme", "Staff Engineer");
+        by_url.posting_url = "https://www.acme.test/jobs/1/?utm=1".to_string();
+        let different = app_input("Other Co", "Engineer");
+
+        let matches = find_duplicates(
+            &[existing],
+            &[
+                ImportApplicationInput {
+                    app: by_name,
+                    events: vec![],
+                    correspondence: vec![],
+                },
+                ImportApplicationInput {
+                    app: by_url,
+                    events: vec![],
+                    correspondence: vec![],
+                },
+                ImportApplicationInput {
+                    app: different,
+                    events: vec![],
+                    correspondence: vec![],
+                },
+            ],
+        );
+
+        assert_eq!(matches.len(), 2, "the unrelated row must not match");
+        assert_eq!((matches[0].index, matches[0].matched_by.as_str()), (0, "companyRole"));
+        assert_eq!((matches[1].index, matches[1].matched_by.as_str()), (1, "postingUrl"));
+        assert_eq!(matches[0].app_id, 7);
+    }
+
+    #[test]
+    fn merge_fills_empty_fields_and_keeps_local_content() {
+        let conn = test_db();
+        let mut local = app_input("Acme", "Engineer");
+        local.status = "interviewing".to_string();
+        local.location = "Berlin".to_string();
+        local.notes = "my own note".to_string();
+        let id = insert_application(&conn, &local).unwrap();
+        insert_event(&conn, id, "2026-01-01T09:00", "note", "already here").unwrap();
+
+        let mut incoming = app_input("Acme", "Engineer");
+        incoming.status = "rejected".to_string();
+        incoming.location = "Remote".to_string();
+        incoming.posting_url = "https://acme.test/jobs/1".to_string();
+        incoming.notes = "Imported from Flosa (Offer).".to_string();
+        incoming.salary_amount = Some(120_000.0);
+        let merge = ImportMerge {
+            target_id: id,
+            item: ImportApplicationInput {
+                app: incoming,
+                events: vec![
+                    ImportEventInput {
+                        occurred_at: "2026-01-01T09:00".to_string(),
+                        kind: "note".to_string(),
+                        note: "already here".to_string(),
+                    },
+                    ImportEventInput {
+                        occurred_at: "2026-01-02T09:00".to_string(),
+                        kind: "email".to_string(),
+                        note: "acknowledged".to_string(),
+                    },
+                ],
+                correspondence: vec![],
+            },
+        };
+
+        let (added, emails) = merge_import_row(&conn, &merge).unwrap();
+        assert_eq!(added, 1, "only the event the target lacked is added");
+        assert_eq!(emails, 0, "no correspondence in this batch");
+
+        let row = fetch_application(&conn, id).unwrap();
+        assert_eq!(row.status, "interviewing", "local status wins");
+        assert_eq!(row.location, "Berlin", "non-empty local fields are kept");
+        assert_eq!(row.posting_url, "https://acme.test/jobs/1", "empty fields are filled");
+        assert_eq!(row.salary_amount, Some(120_000.0));
+        assert!(row.notes.contains("my own note") && row.notes.contains("Imported from Flosa"));
+
+        let events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM application_events WHERE application_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 2);
+    }
+
+    #[test]
+    fn email_detection_separates_pasted_emails_from_notes() {
+        let ack = "Dear Joseph,\n\nThank you for your interest in a career at BRG.\n\n\
+                   We have received your application.\n\nSincerely,\nBRG Recruiting";
+        let letter = "September 3, 2026\n\nJoseph Guarino\n19 Galaxy Drive\nRochester, NY 14617\n\n\
+                      Dear Joseph:\n\nThis is to confirm that we have received your application \
+                      for the Security Analyst position.";
+        let note = "Got an email saying to schedule a video interview time. Finally scheduled it \
+                    right before the 2-week expiry on the link.";
+        assert!(looks_like_email(ack));
+        assert!(looks_like_email(letter), "a formal letter still counts");
+        assert!(!looks_like_email(note), "a personal note must stay a note");
+        assert!(is_placeholder_note("$1a"));
+        assert!(is_placeholder_note("$1b $1c"));
+        assert!(!is_placeholder_note("$1a and some text"));
+    }
+
+    #[test]
+    fn note_fixes_upgrade_old_imports_and_clean_placeholders() {
+        let body = "Dear Joseph,\n\nThank you for applying. We have received your application.\n\n\
+                    Sincerely,\nAcme Recruiting";
+        let rows = vec![
+            (
+                1_i64,
+                10_i64,
+                "2026-01-01T09:00".to_string(),
+                "email".to_string(),
+                format!("Application Acknowledgement\n\n{body}"),
+            ),
+            (
+                2,
+                10,
+                "2026-01-02T09:00".to_string(),
+                "email".to_string(),
+                "Application Acknowledgement\n\n$1a".to_string(),
+            ),
+            (
+                3,
+                11,
+                "2026-01-03T09:00".to_string(),
+                "note".to_string(),
+                "Applied (imported from Flosa)".to_string(),
+            ),
+        ];
+        let fixes = plan_note_fixes(&rows);
+        assert_eq!(fixes.len(), 2, "the plain note is left alone");
+        match &fixes[0] {
+            NoteFix::Email {
+                event_id,
+                label,
+                body: moved,
+                ..
+            } => {
+                assert_eq!(*event_id, 1);
+                assert_eq!(label, "Application Acknowledgement");
+                assert_eq!(moved, body);
+            }
+            _ => panic!("the first fix should file the email"),
+        }
+        match &fixes[1] {
+            NoteFix::Placeholder { event_id, label, .. } => {
+                assert_eq!(*event_id, 2);
+                assert_eq!(label, "Application Acknowledgement");
+            }
+            _ => panic!("the second fix should clean the placeholder"),
+        }
+    }
+
+    #[test]
+    fn note_fixes_are_applied_in_place() {
+        let conn = test_db();
+        let id = insert_application(&conn, &app_input("Acme", "Engineer")).unwrap();
+        let body = "Dear Joseph,\n\nThank you for applying. We have received your application.\n\n\
+                    Sincerely,\nAcme";
+        insert_event(
+            &conn,
+            id,
+            "2026-01-01T09:00",
+            "email",
+            &format!("Application Acknowledgement\n\n{body}"),
+        )
+        .unwrap();
+        insert_event(
+            &conn,
+            id,
+            "2026-01-02T09:00",
+            "email",
+            "Application Acknowledgement\n\n$1a",
+        )
+        .unwrap();
+        insert_event(
+            &conn,
+            id,
+            "2026-01-03T09:00",
+            "note",
+            "Applied (imported from Flosa)",
+        )
+        .unwrap();
+
+        let rows: Vec<(i64, i64, String, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, application_id, occurred_at, kind, note FROM application_events",
+                )
+                .unwrap();
+            let mapped = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .unwrap();
+            mapped.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let fixes = plan_note_fixes(&rows);
+        assert_eq!(fixes.len(), 2, "one email and one placeholder");
+        apply_note_fixes(&conn, &fixes).unwrap();
+
+        let notes: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT note FROM application_events ORDER BY occurred_at")
+                .unwrap();
+            let mapped = stmt.query_map([], |r| r.get(0)).unwrap();
+            mapped.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(
+            notes,
+            vec![
+                "Application Acknowledgement",
+                "Application Acknowledgement",
+                "Applied (imported from Flosa)",
+            ]
+        );
+        let emails: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM application_correspondence WHERE application_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(emails, 1);
+        let linked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM application_events WHERE correspondence_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked, 1);
+    }
+
+    #[test]
+    fn import_row_files_pasted_email_and_links_it() {
+        let conn = test_db();
+        let body = "Hello Joseph,\n\nThank you for applying. We will review your application.\n\n\
+                    Best regards,\nAcme";
+        let item = ImportApplicationInput {
+            app: app_input("Acme", "Engineer"),
+            events: vec![ImportEventInput {
+                occurred_at: "2026-01-01T09:00".to_string(),
+                kind: "email".to_string(),
+                note: "Application Acknowledgement".to_string(),
+            }],
+            correspondence: vec![ImportCorrespondenceInput {
+                occurred_at: "2026-01-01T09:00".to_string(),
+                kind: "email".to_string(),
+                body: body.to_string(),
+                event_index: Some(0),
+            }],
+        };
+        let (events, emails) = insert_import_row(&conn, &item).unwrap();
+        assert_eq!((events, emails), (1, 1));
+
+        let app_id: i64 = conn
+            .query_row("SELECT id FROM applications LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let (note, correspondence_id): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT note, correspondence_id FROM application_events WHERE application_id = ?1",
+                params![app_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(note, "Application Acknowledgement");
+        let stored: String = conn
+            .query_row(
+                "SELECT body FROM application_correspondence WHERE id = ?1",
+                params![correspondence_id.unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, body);
+    }
+
+    #[test]
+    fn merge_upgrades_an_old_style_email_entry_in_place() {
+        let conn = test_db();
+        let id = insert_application(&conn, &app_input("Acme", "Engineer")).unwrap();
+        let body = "Dear Joseph,\n\nThank you for your application. We have received your \
+                    application.\n\nSincerely,\nAcme";
+        insert_event(
+            &conn,
+            id,
+            "2026-01-01T09:00",
+            "email",
+            &format!("Application Acknowledgement\n\n{body}"),
+        )
+        .unwrap();
+
+        let merge = ImportMerge {
+            target_id: id,
+            item: ImportApplicationInput {
+                app: app_input("Acme", "Engineer"),
+                events: vec![ImportEventInput {
+                    occurred_at: "2026-01-01T09:00".to_string(),
+                    kind: "email".to_string(),
+                    note: "Application Acknowledgement".to_string(),
+                }],
+                correspondence: vec![ImportCorrespondenceInput {
+                    occurred_at: "2026-01-01T09:00".to_string(),
+                    kind: "email".to_string(),
+                    body: body.to_string(),
+                    event_index: Some(0),
+                }],
+            },
+        };
+        let (added, emails) = merge_import_row(&conn, &merge).unwrap();
+        assert_eq!((added, emails), (0, 1), "no duplicate entry, one email filed");
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM application_events WHERE application_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "the old entry was upgraded, not duplicated");
+        let (note, correspondence_id): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT note, correspondence_id FROM application_events WHERE application_id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(note, "Application Acknowledgement");
+        assert!(correspondence_id.is_some());
+    }
 }

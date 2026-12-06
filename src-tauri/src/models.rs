@@ -30,6 +30,10 @@ pub struct Application {
     pub next_followup_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Newest past timeline entry (`YYYY-MM-DD`), computed on read. This is
+    /// what "Updated" means to a person; `updated_at` is the row's write
+    /// timestamp and moves on imports/sync bookkeeping too.
+    pub last_activity_at: Option<String>,
 }
 
 /// Payload sent when creating or updating an application.
@@ -92,6 +96,20 @@ pub struct ImportEventInput {
     pub note: String,
 }
 
+/// One pasted email from an import row, to be stored as correspondence and
+/// linked to the timeline entry it came from.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCorrespondenceInput {
+    pub occurred_at: String,
+    /// email | call | meeting
+    pub kind: String,
+    pub body: String,
+    /// Index into the row's `events` array for the event this email backs.
+    #[serde(default)]
+    pub event_index: Option<usize>,
+}
+
 /// One application plus its prebuilt timeline, from an import batch.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +117,19 @@ pub struct ImportApplicationInput {
     #[serde(flatten)]
     pub app: ApplicationInput,
     pub events: Vec<ImportEventInput>,
+    /// Pasted emails found in the milestone notes.
+    #[serde(default)]
+    pub correspondence: Vec<ImportCorrespondenceInput>,
+}
+
+/// One incoming row that should be merged into an application that is already
+/// in the tracker instead of being inserted as a second copy.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportMerge {
+    pub target_id: i64,
+    #[serde(flatten)]
+    pub item: ImportApplicationInput,
 }
 
 /// A whole-file import batch: everything lands in one transaction.
@@ -110,6 +141,9 @@ pub struct ImportBatch {
     pub applications: Vec<ImportApplicationInput>,
     #[serde(default)]
     pub replace: bool,
+    /// Rows the user chose to merge into an existing application.
+    #[serde(default)]
+    pub merges: Vec<ImportMerge>,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,6 +152,47 @@ pub struct ImportResult {
     pub imported: usize,
     pub events: usize,
     pub replaced: usize,
+    pub merged: usize,
+    /// Timeline events that were new to the merge targets.
+    pub merged_events: usize,
+    /// Pasted emails filed as correspondence.
+    pub emails: usize,
+}
+
+/// Outcome of converting email-like notes on already-imported applications.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailConversionReport {
+    pub dry_run: bool,
+    pub emails: usize,
+    pub placeholders: usize,
+    pub applications: usize,
+}
+
+/// One incoming row that already exists in the tracker, as reported to the
+/// import preview so the user can choose merge / skip / import as new.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMatch {
+    /// Index into the batch's `applications` array.
+    pub index: usize,
+    pub app_id: i64,
+    pub company: String,
+    pub role: String,
+    pub status: String,
+    pub applied_at: Option<String>,
+    pub source: String,
+    /// "companyRole" or "postingUrl" — how the pair was matched.
+    pub matched_by: String,
+    /// True when the existing row came from an earlier Flosa import.
+    pub same_source: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateReport {
+    pub matches: Vec<DuplicateMatch>,
+    pub checked: usize,
 }
 
 /// One touch with the company: an email, a call, or a meeting.
