@@ -44,7 +44,14 @@ function Replace-Version([string]$file, [string]$pattern, [string]$replacement) 
   $path = Join-Path $repoRoot $file
   $text = [IO.File]::ReadAllText($path)
   $new = [regex]::Replace($text, $pattern, $replacement, [Text.RegularExpressions.RegexOptions]::Multiline)
-  if ($new -eq $text) { throw "Version pattern not found or unchanged in $file" }
+  if ($new -eq $text) {
+    # Re-running a release for the version already in the tree is fine.
+    if ($text.Contains($Version)) {
+      Write-Host "  $file already at $Version"
+      return
+    }
+    throw "Version pattern not found or unchanged in $file"
+  }
   [IO.File]::WriteAllText($path, $new, [Text.UTF8Encoding]::new($false))
   Write-Host "  bumped $file -> $Version"
 }
