@@ -178,12 +178,12 @@ export default function ImportPanel({ onImported }: Props) {
             <span className="text-zinc-300">Console</span> tab
           </li>
           <li>
-            Paste the script below, press <span className="text-zinc-300">Enter</span>, and wait — it
-            gathers every application and its history
+            Paste the script below and press <span className="text-zinc-300">Enter</span>. It
+            collects every application and its history
           </li>
           <li>
-            <span className="text-zinc-300">flosa_full.json</span> downloads automatically — then
-            choose it below
+            <span className="text-zinc-300">flosa_full.json</span> downloads automatically. Choose
+            it below
           </li>
         </ol>
         <button
@@ -195,7 +195,7 @@ export default function ImportPanel({ onImported }: Props) {
             }
           }}
         >
-          {copiedScript ? "Script copied ✓ — paste it in the console" : "Copy the Flosa export script"}
+          {copiedScript ? "Copied ✓ Paste it in the console" : "Copy the Flosa export script"}
         </button>
       </div>
 
@@ -262,7 +262,7 @@ export default function ImportPanel({ onImported }: Props) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-zinc-400">
               {matches.length} of {items.length} rows already exist in your tracker
-              {replace && matches.some((m) => m.sameSource) ? " — earlier Flosa rows will be replaced" : ""}
+              {replace && matches.some((m) => m.sameSource) ? ". Earlier Flosa rows will be replaced." : "."}
             </div>
             <div className="flex gap-1">
               <button
@@ -295,7 +295,7 @@ export default function ImportPanel({ onImported }: Props) {
               return (
                 <li key={m.index} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                   <span className="truncate text-zinc-300">
-                    {incoming.input.company} — {incoming.input.role}
+                    {incoming.input.company} · {incoming.input.role}
                   </span>
                   <span className="text-zinc-600">
                     already: {m.status} · {m.appliedAt ?? "no date"} · {m.source || "added by you"}
@@ -312,7 +312,7 @@ export default function ImportPanel({ onImported }: Props) {
                       onChange={(e) =>
                         setDecisions((d) => ({ ...d, [m.index]: e.target.value as Decision }))
                       }
-                      aria-label={`What to do with ${incoming.input.company} — ${incoming.input.role}`}
+                      aria-label={`What to do with ${incoming.input.company}, ${incoming.input.role}`}
                     >
                       <option value="merge">Merge</option>
                       <option value="skip">Skip</option>
@@ -324,8 +324,9 @@ export default function ImportPanel({ onImported }: Props) {
             })}
           </ul>
           <p className="mt-2 text-[11px] text-zinc-600">
-            Merge fills only the fields that are empty on your copy, keeps your status and notes, and
-            adds just the timeline events it doesn't already have. Nothing is ever deleted.
+            Merge only fills fields that are empty on your copy. Your stage and notes
+            stay, and it adds just the timeline events you don't already have. Nothing
+            is deleted.
           </p>
         </div>
       )}
@@ -351,8 +352,8 @@ export default function ImportPanel({ onImported }: Props) {
           )}
           {stats.emails > 0 && (
             <p className="text-xs text-sky-300">
-              {stats.emails} pasted email{stats.emails === 1 ? "" : "s"} found — filed as
-              correspondence with the full text, keeping the timeline readable.
+              {stats.emails} pasted email{stats.emails === 1 ? "" : "s"} found and filed as
+              correspondence.
             </p>
           )}
           {stats.placeholders > 0 && (
@@ -362,9 +363,9 @@ export default function ImportPanel({ onImported }: Props) {
             </p>
           )}
           <p className="text-xs text-zinc-500">
-            {stats.events} timeline events in this file (status changes drive the flow chart).
-            Salaries are parsed into numbers (ranges kept as ranges); the original text is stored
-            in each application's notes.
+            {stats.events} timeline events in this file. Salary text is turned into
+            numbers where it can be; the original text goes into each application's
+            notes.
           </p>
           {stats.issues.length > 0 && (
             <ul className="space-y-0.5 text-xs text-amber-300">
@@ -379,7 +380,7 @@ export default function ImportPanel({ onImported }: Props) {
               {items.slice(0, 10).map((it, i) => (
                 <li key={i} className="truncate">
                   <span className="text-zinc-300">
-                    {it.input.company} — {it.input.role}
+                    {it.input.company} · {it.input.role}
                   </span>{" "}
                   · {it.input.status} · {it.input.appliedAt ?? "no date"} ·{" "}
                   {it.milestones} milestones
@@ -394,8 +395,8 @@ export default function ImportPanel({ onImported }: Props) {
       <div className="mt-4 rounded-md border border-zinc-800 bg-zinc-900 p-3">
         <div className="text-xs font-medium text-zinc-400">Already imported from Flosa?</div>
         <p className="mt-1 text-xs text-zinc-600">
-          Earlier imports kept the pasted emails inside timeline notes. This moves them into
-          correspondence in place — nothing is deleted and your edits are kept.
+          Earlier imports kept pasted emails inside timeline notes. This moves them into
+          correspondence, in place. Your edits stay.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {conversion && !conversion.dryRun ? (

@@ -97,7 +97,7 @@ export default function UpdateCard() {
             Download &amp; install, then restart
           </button>
           <p className="text-[11px] text-zinc-600">
-            Your data (database, backups, sync settings) is not touched by updates.
+            Updating doesn't change your data.
           </p>
         </div>
       )}

@@ -46,26 +46,26 @@ export default function StatsStrip({ applications }: Props) {
       { label: "Total", value: total },
       { label: "Active", value: active },
       { label: "Applied this month", value: thisMonth },
-      { label: "In interviews", value: interviewStage },
+      { label: "Interviewed", value: interviewStage },
       { label: "Offers", value: offers },
       { label: "Response rate", value: responseRate === null ? "—" : `${responseRate}%` },
     ];
   }, [applications]);
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {stats.map(({ label, value }) => (
         <div
           key={label}
           title={
             label === "Response rate"
-              ? "Counts interviews, offers, acceptances, rejections and ghostings — acknowledgements don't count as responses"
+              ? "Counts interviews, offers, acceptances, rejections and ghostings. Acknowledgements don't count."
               : undefined
           }
           className="min-w-24 rounded-md border border-zinc-800 bg-zinc-900/50 px-3 py-1.5"
         >
           <div className="text-base font-semibold text-zinc-100">{value}</div>
-          <div className="text-[11px] text-zinc-500">{label}</div>
+          <div className="text-[11px] whitespace-nowrap text-zinc-500">{label}</div>
         </div>
       ))}
     </div>

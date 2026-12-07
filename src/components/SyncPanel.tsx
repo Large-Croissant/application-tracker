@@ -74,7 +74,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
       await api.syncSaveSettings({ appKey: appKey.trim() });
       await api.syncStartConnect();
       setAppKey("");
-      return "Dropbox opened in your browser — paste the authorization code below.";
+      return "Dropbox opened in your browser. Paste the authorization code below.";
     });
   }
 
@@ -156,7 +156,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
     await run(async () => {
       const status = await api.syncCheckCloud();
       setCloud(status);
-      if (!status.exists) return "No sync file in Dropbox yet — sync once to create it.";
+      if (!status.exists) return "No sync file in Dropbox yet. Sync once to create it.";
       const kind = status.encrypted ? "encrypted" : "not encrypted";
       const when = status.modified ? `, last modified ${fmt(status.modified)}` : "";
       return `Cloud file exists (${kind}${when}).${
@@ -205,7 +205,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
               setInfo(fresh);
               if (!fresh.encrypt && !status?.encrypted) setDialog("setup");
               return status?.encrypted
-                ? "Dropbox connected. This backup is encrypted — unlock it below."
+                ? "Dropbox connected. This backup is encrypted. Unlock it below."
                 : "Dropbox connected. Set up encryption to protect it.";
             })
           }
@@ -248,8 +248,8 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
                 Encryption off
               </div>
               <p className="mt-1 text-xs text-zinc-400">
-                Dropbox stores your data as plain text. Turn encryption on to keep it
-                unreadable there.
+                Without encryption, Dropbox stores your data as plain text. Turn it
+                on to keep the file unreadable there.
               </p>
               <button
                 className="btn-primary mt-2"
@@ -266,7 +266,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
               <div className="flex items-center gap-2 text-xs font-medium text-amber-200">
                 <span className="h-2 w-2 rounded-full bg-amber-400" />
                 {info.encrypt
-                  ? "Encryption on — locked on this device"
+                  ? "Encryption on. This device is locked."
                   : "This Dropbox backup is encrypted"}
               </div>
               <p className="text-xs text-zinc-400">
@@ -305,7 +305,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
             <div className="space-y-2 rounded-md border border-zinc-800 bg-zinc-900 p-3">
               <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                Encryption on — this device is unlocked
+                Encryption on. This device is unlocked.
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <button
@@ -401,7 +401,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
             busy={busy}
             submitLabel="Turn on encryption"
             onSubmit={setupEncryption}
-            intro="Your data is encrypted before it leaves this PC — Dropbox only ever stores ciphertext."
+            intro="Your data is encrypted before it leaves this PC. Dropbox only stores ciphertext."
             footnote="This device will stay signed in; you can lock it later."
           />
         </Dialog>
@@ -412,7 +412,7 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
             busy={busy}
             submitLabel="Change passphrase"
             onSubmit={changePassphrase}
-            intro="This device's current passphrase is verified automatically. Your data is merged from Dropbox first, then re-encrypted with the new one."
+            intro="Your current passphrase is checked against Dropbox. Data is merged first, then re-encrypted with the new passphrase."
             footnote="Your other devices will ask for the new passphrase next time they sync."
           />
         </Dialog>
@@ -487,7 +487,7 @@ function ConnectForm({
               placeholder="Paste authorization code"
             />
             <button className="btn-primary" disabled={busy || !code.trim()} onClick={onFinish}>
-              {busy ? "…" : "Finish connecting"}
+              {busy ? "Connecting…" : "Finish connecting"}
             </button>
           </div>
         </div>
@@ -579,7 +579,7 @@ function PassphraseDialog({
       </div>
       <div className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
         There is no reset. If you lose this passphrase and this device, the Dropbox copy
-        can't be recovered — write it down.
+        can't be recovered. Write it down.
       </div>
       <p className="text-[11px] text-zinc-500">{footnote}</p>
       <div className="flex justify-end gap-2 pt-1">

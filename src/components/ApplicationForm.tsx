@@ -98,8 +98,8 @@ export default function ApplicationForm({ editing, saving, error, onClose, onSav
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-8">
       <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3">
-          <h2 className="text-sm font-semibold text-zinc-200">
-            {editing ? `Edit application — ${editing.company}` : "New application"}
+          <h2 className="truncate text-sm font-semibold text-zinc-200 pr-2">
+            {editing ? "Edit application" : "New application"}
           </h2>
           <button className="btn-ghost px-2" onClick={onClose} aria-label="Close">
             ✕
@@ -181,7 +181,7 @@ export default function ApplicationForm({ editing, saving, error, onClose, onSav
                     e.target.value !== "__custom" && set("source", e.target.value)
                   }
                 >
-                  <option value="">— none —</option>
+                  <option value="">None</option>
                   {SOURCES.map((s) => (
                     <option key={s} value={s}>{s}</option>
                   ))}
@@ -226,7 +226,7 @@ export default function ApplicationForm({ editing, saving, error, onClose, onSav
                   onChange={(e) => set("workMode", e.target.value)}
                 >
                   {WORK_MODES.map((m) => (
-                    <option key={m} value={m}>{m === "" ? "— none —" : m}</option>
+                    <option key={m} value={m}>{m === "" ? "None" : m}</option>
                   ))}
                 </select>
               </div>
@@ -268,7 +268,7 @@ export default function ApplicationForm({ editing, saving, error, onClose, onSav
                         aria-label="Pay range top (optional)"
                         className="w-full bg-transparent outline-none placeholder:text-zinc-600"
                         value={salaryMaxText}
-                        placeholder="optional — e.g. 140k"
+                        placeholder="optional, e.g. 140k"
                         onChange={(e) => {
                           setSalaryMaxText(e.target.value);
                           set("salaryAmountMax", parseAmount(e.target.value));
@@ -322,7 +322,7 @@ export default function ApplicationForm({ editing, saving, error, onClose, onSav
                   className="input min-h-24 resize-y"
                   value={input.postingText}
                   onChange={(e) => set("postingText", e.target.value)}
-                  placeholder="Paste the job description here so you can re-read what you applied to…"
+                  placeholder="Paste the job description here to keep a copy of what you applied to."
                 />
               </div>
             </div>

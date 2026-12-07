@@ -63,7 +63,7 @@ export const FLOSA_SCRIPT = `(async () => {
   }
   console.log("done:", details.filter((d) => d.html).length, "of", list.length);
   save("flosa_full.json", JSON.stringify({ list, details }));
-  console.log("Downloaded flosa_full.json — check your Downloads folder.");
+  console.log("Downloaded flosa_full.json. Check your Downloads folder.");
 })();`;
 
 export interface FlosaUpdate {

@@ -757,7 +757,7 @@ pub fn seed_sample_data(state: State<DbState>) -> Result<usize, String> {
     for (i, status) in statuses.iter().enumerate() {
         let mut company = COMPANIES[i % COMPANIES.len()].to_string();
         if i >= COMPANIES.len() {
-            company.push_str(" — round 2");
+            company.push_str(" (round 2)");
         }
         let role = ROLES[(i * 5 + 3) % ROLES.len()];
         let location = LOCATIONS[rng.pick(LOCATIONS.len() as u64) as usize];
@@ -822,7 +822,7 @@ pub fn seed_sample_data(state: State<DbState>) -> Result<usize, String> {
                 period,
                 "",
                 "",
-                if is_wishlist { "Wishlist — not sent yet." } else { "Sample application." },
+                if is_wishlist { "Wishlist, not sent yet." } else { "Sample application." },
                 "",
                 applied_at,
                 Option::<String>::None,

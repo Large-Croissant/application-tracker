@@ -129,17 +129,17 @@ export default function InsightsPanel({ applications }: Props) {
       <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-800 text-center">
         <div className="text-4xl">📊</div>
         <p className="max-w-sm text-sm text-zinc-500">
-          Insights appear once you have applications to analyze.
+          Numbers show up once you add applications.
         </p>
         <p className="max-w-sm text-xs text-zinc-600">
-          Want to look around first? Sample data can be added from Settings → Developer.
+          You can add sample data from Settings → Developer.
         </p>
       </div>
     );
   }
 
   const REJECTION_NOTE =
-    "Ghosted counts as a (negative) response; acknowledgements don't count — same rules as the stats strip.";
+    "Ghosted counts as a response; acknowledgements don't. Same rule as the numbers at the top of Applications.";
 
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
@@ -170,9 +170,9 @@ export default function InsightsPanel({ applications }: Props) {
       {/* Flow (Sankey) of recorded movement through the pipeline */}
       <section>
         <h3 className="mb-2 text-xs font-semibold text-zinc-500">
-          How applications flowed
+          How applications moved
           <span className="ml-2 font-normal text-zinc-600">
-            rebuilt from recorded status history
+            from recorded stage changes
           </span>
         </h3>
         <div className="max-w-3xl rounded-lg border border-zinc-800 bg-zinc-900/40 p-2">
@@ -243,7 +243,7 @@ export default function InsightsPanel({ applications }: Props) {
           <span className="ml-1 font-normal text-zinc-600">{data.closed} closed</span>
         </h3>
         {data.closed === 0 ? (
-          <p className="text-sm text-zinc-600">Nothing closed yet — you're live everywhere.</p>
+          <p className="text-sm text-zinc-600">Nothing has closed yet.</p>
         ) : (
           <div className="flex gap-2">
             {CLOSED_SET.map((status) => {
@@ -289,7 +289,7 @@ export default function InsightsPanel({ applications }: Props) {
           ))}
         </div>
         <p className="mt-1 text-[11px] text-zinc-600">
-          Counted by the application date field, not this month's status.
+          Counted by application date.
         </p>
       </section>
     </div>

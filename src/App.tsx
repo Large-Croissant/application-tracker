@@ -245,7 +245,7 @@ export default function App() {
       <main className="flex min-h-0 flex-1 flex-col gap-3 p-5">
         {loadError && (
           <div className="rounded-md border border-red-900 bg-red-950/50 px-3 py-2 text-sm text-red-300">
-            Failed to load data: {loadError}
+            Couldn't load your data: {loadError}
           </div>
         )}
 
@@ -277,7 +277,7 @@ export default function App() {
                 value={stageFilter}
                 onChange={(e) => setStageFilter(e.target.value)}
                 aria-label="Filter by stage history"
-                title="Shows applications that were ever in this stage, even if they've since moved on"
+                title="Includes applications that passed through this stage, even if they've moved on since"
               >
                 <option value="any">Ever reached: any stage</option>
                 {STATUSES.map((s) => (
@@ -314,8 +314,8 @@ export default function App() {
                   No applications yet
                 </h2>
                 <p className="max-w-sm text-sm text-zinc-500">
-                  Track every application's company, role, and status here — then
-                  keep copies of everything you'll need to re-fill on forms.
+                  Add a company and role to start. Keep track of where each one
+                  stands, and jot down anything you want to remember.
                 </p>
                 <button className="btn-primary" onClick={openCreate}>
                   + Add your first application
@@ -349,7 +349,7 @@ export default function App() {
             <div className="max-w-xl space-y-6 pb-8">
               <Section
                 title="Display"
-                hint="Formatting only — safe to change anytime."
+                hint="How numbers and times look. Nothing here changes your data."
               >
                 <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
                   <label className="flex cursor-pointer items-center gap-3">
@@ -394,35 +394,35 @@ export default function App() {
 
               <Section
                 title="Cloud sync"
-                hint="One encrypted snapshot of everything, in your own Dropbox — also pushes automatically when you close the app."
+                hint="Keeps a copy of your data in your own Dropbox. Also syncs when you close the app."
               >
                 <SyncPanel onSynced={load} />
               </Section>
 
               <Section
                 title="Backups & export"
-                hint="Automatic daily local backups on close (retention is configurable), plus CSV export for spreadsheets."
+                hint="Automatic backups on this PC when you close the app, plus CSV export."
               >
                 <BackupCard />
               </Section>
 
               <Section
                 title="Software updates"
-                hint="The app can check GitHub and update itself in place — your data is never touched."
+                hint="Checks GitHub for a newer version and installs it. Your data stays put."
               >
                 <UpdateCard />
               </Section>
 
               <Section
                 title="Data import"
-                hint="Pick the flosa_full.json captured from my.flosa.app — full mapping preview before anything is written."
+                hint="Import the flosa_full.json capture from my.flosa.app. You see exactly what goes in before anything is saved."
               >
                 <ImportPanel onImported={load} />
               </Section>
 
               <Section
                 title="Developer"
-                hint="Fake data for trying out the app — never touches your real applications."
+                hint="Made-up applications for trying things out. Only these sample rows are added or removed."
               >
                 <SampleDataCard
                   sampleCount={apps.filter((a) => a.company.startsWith("Sample · ")).length}

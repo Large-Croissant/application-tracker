@@ -202,21 +202,21 @@ export default function FlowChart({ applications }: Props) {
   }, [applications, events]);
 
   if (error) {
-    return <p className="text-sm text-red-300">Could not load flow data: {error}</p>;
+    return <p className="text-sm text-red-300">Couldn't load the flow data: {error}</p>;
   }
   if (events === null || drawn === null) {
     return (
       <p className="text-sm text-zinc-600">
         {events === null
           ? "Loading flow…"
-          : "Flow appears once applications start moving — every status change is a ribbon."}
+          : "Appears once applications start moving. Each stage change is a ribbon."}
       </p>
     );
   }
   if (drawn === "layout-error") {
     return (
       <p className="text-sm text-zinc-600">
-        Flow skipped — this history produced a diagram the layout can't draw cleanly.
+        Flow skipped. This history produced a diagram the layout can't draw cleanly.
       </p>
     );
   }

@@ -125,7 +125,7 @@ export default function StatusMenu({
                 className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm text-zinc-400 transition-colors hover:bg-zinc-800"
                 onClick={() => pick(null)}
               >
-                Don’t change
+                Don't change
                 {!current && <span className="ml-auto text-xs text-zinc-600">current</span>}
               </button>
             )}

@@ -79,16 +79,12 @@ export default function BackupCard() {
         {backups === null ? (
           "Checking backups…"
         ) : backups.length === 0 ? (
-          <>
-            A timestamped full-database backup is written here automatically
-            every time you close the app — none yet.
-          </>
+          <>Backups are written each time you close the app. None yet.</>
         ) : (
           <>
-            A timestamped full-database backup is written automatically every
-            time you close the app. Right now:{" "}
-            <span className="text-zinc-400">{backups.length}</span> backup
-            {backups.length === 1 ? "" : "s"} spanning the last{" "}
+            A full copy of the database is written each time you close the app.
+            Right now: <span className="text-zinc-400">{backups.length}</span> backup
+            {backups.length === 1 ? "" : "s"} covering the last{" "}
             <span className="text-zinc-400">{days ?? "?"}</span> days
             (newest <span className="text-zinc-400">{newest?.name}</span>,{" "}
             {formatSize(newest?.sizeBytes ?? 0)}).
@@ -102,7 +98,7 @@ export default function BackupCard() {
           disabled={busy}
           onClick={() => run("backup")}
         >
-          {busy ? "working…" : "Back up now"}
+          {busy ? "Working…" : "Back up now"}
         </button>
         <button
           className="btn-ghost px-2 py-1 text-xs disabled:opacity-50"

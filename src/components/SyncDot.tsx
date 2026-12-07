@@ -27,13 +27,13 @@ export default function SyncDot({
 
   let dot = "bg-zinc-600";
   let label = "Sync off";
-  let title = "Cloud sync not connected — enable it in Settings.";
+  let title = "Cloud sync is off. Turn it on in Settings.";
   if (info?.connected) {
     if (info.encrypt && !info.unlocked) {
       dot = "bg-red-400";
       label = "Locked";
       title =
-        "Encryption is on but this device is locked — open Settings and enter your passphrase.";
+        "Encryption is on and this device is locked. Open Settings and enter your passphrase.";
     } else if (info.dirty) {
       dot = "bg-amber-400";
       label = "Not synced";

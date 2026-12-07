@@ -120,7 +120,7 @@ export default function VaultPanel() {
     <div className="flex min-h-0 flex-1 flex-col">
       {loadError && (
         <div className="mb-3 rounded-md border border-red-900 bg-red-950/50 px-3 py-2 text-sm text-red-300">
-          Failed to load vault: {loadError}
+          Couldn't load the vault: {loadError}
         </div>
       )}
 
@@ -157,7 +157,7 @@ export default function VaultPanel() {
 
 /* ---------------- Profile ---------------- */
 
-/** Fields every form on earth asks first — shown before custom ones. */
+/** Fields most forms ask for; shown before custom ones. */
 const DEFAULT_FIELDS = [
   "Full name",
   "Email",
@@ -266,8 +266,9 @@ function ProfileSection({
       )}
 
       <p className="text-xs text-zinc-600">
-        Quick-paste fields for application forms — fill them once, copy everywhere.
-        This page starts blank; add only what you use. Drag rows to reorder.
+        Fields you fill in on application forms. Fill each one in once, then copy
+        it wherever you need it. This page starts blank, so add only what you use.
+        Drag rows to reorder.
       </p>
 
       <ul className="space-y-2">
@@ -617,7 +618,7 @@ function ReferencesSection({
 
       {items.length === 0 && !adding ? (
         <p className="text-sm text-zinc-600">
-          No references yet — add contacts you'd list on application forms.
+          No references yet. Add the contacts you'd list on application forms.
         </p>
       ) : (
         <ul className="space-y-2">
@@ -793,7 +794,7 @@ function AnswersSection({
 
       {items.length === 0 && !adding && editingId === null ? (
         <p className="text-sm text-zinc-600">
-          No prepared answers yet — save reusable answers to common form questions.
+          No prepared answers yet. Save your answers to the questions that keep coming up.
         </p>
       ) : (
         <ul>
@@ -902,7 +903,7 @@ function ResumesSection({
           className={`${inputCls} flex-1`}
           value={draft.name}
           onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-          placeholder="Version name * (Data resume — quant focused)"
+          placeholder="Version name * (e.g. Data resume, quant focused)"
         />
         <input
           className={`${inputCls} max-w-48`}
@@ -915,13 +916,13 @@ function ResumesSection({
         className={`${inputCls} min-h-40 resize-y font-mono text-[11px]`}
         value={draft.content}
         onChange={(e) => setDraft({ ...draft, content: e.target.value })}
-        placeholder="Paste the resume text here — one click copies it into 'paste your resume' boxes."
+        placeholder="Paste the resume text here. One click copies it into 'paste your resume' boxes."
       />
       <input
         className={inputCls}
         value={draft.notes}
         onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-        placeholder="Notes (optional) — which jobs this version is for"
+        placeholder="Notes (optional), e.g. which jobs this version is for"
       />
       <div className="flex justify-end gap-2">
         <button
@@ -971,8 +972,8 @@ function ResumesSection({
 
       {items.length === 0 && !adding && editingId === null ? (
         <p className="text-sm text-zinc-600">
-          No resume versions yet — keep each tailored version's text here to re-paste
-          into forms.
+          No resume versions yet. Keep each version's text here so you can paste it
+          into forms again.
         </p>
       ) : (
         <ul>

@@ -271,7 +271,7 @@ fn unpack_blob(blob: &[u8], passphrase: &str) -> Result<Json, String> {
             }
             if passphrase.trim().is_empty() {
                 return Err(
-                    "This sync file is encrypted — enter your sync passphrase to pull it.".into(),
+                    "This sync file is encrypted. Enter your sync passphrase to pull it.".into(),
                 );
             }
             let salt = &rest[..SALT_LEN];
@@ -282,7 +282,8 @@ fn unpack_blob(blob: &[u8], passphrase: &str) -> Result<Json, String> {
             let json = cipher
                 .decrypt(nonce, Payload { msg: ct, aad: MAGIC })
                 .map_err(|_| {
-                    "Decryption failed — the passphrase is wrong or the file is damaged.".to_string()
+                    "Decryption failed. The passphrase is wrong, or the file is damaged."
+                        .to_string()
                 })?;
             serde_json::from_slice(&json).map_err(|e| format!("Corrupt snapshot: {e}"))
         }
@@ -1025,7 +1026,7 @@ async fn dropbox_download(token: &str) -> Result<(Vec<u8>, Option<String>), Stri
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
     if status == 409 {
-        return Err("No sync file exists in Dropbox yet — push first.".into());
+        return Err("No sync file exists in Dropbox yet. Push first.".into());
     }
     if status != 200 {
         let body = resp.text().await.unwrap_or_default();
@@ -1209,7 +1210,7 @@ pub async fn sync_complete_connect(
                 Some(config.pkce_verifier.clone())
             }
         })
-        .ok_or_else(|| "Click Connect again — no authorization is in progress.".to_string())?;
+        .ok_or_else(|| "Click Connect again. No authorization is in progress.".to_string())?;
     if config.app_key.is_empty() {
         return Err("Enter your Dropbox app key first.".into());
     }
@@ -1234,7 +1235,9 @@ pub async fn sync_complete_connect(
     let refresh = json
         .get("refresh_token")
         .and_then(Json::as_str)
-        .ok_or("Dropbox did not return a refresh token — make sure the app requests offline access.")?
+        .ok_or(
+            "Dropbox did not return a refresh token. Check that the app asks for offline access.",
+        )?
         .to_string();
     config.refresh_token = refresh;
     config.pkce_verifier = String::new();
@@ -1357,7 +1360,7 @@ pub async fn sync_unlock(
     save_config(&app, &config)?;
     state.unlock(&passphrase);
     Ok(if remember {
-        "Unlocked — this device will stay signed in.".to_string()
+        "Unlocked. This device will stay signed in.".to_string()
     } else {
         "Unlocked for this session.".to_string()
     })
@@ -1408,7 +1411,7 @@ pub async fn sync_change_passphrase(
         return Err("Encryption is off.".into());
     }
     let Some((blob, _)) = download_cloud(&config).await? else {
-        return Err("There is no cloud file yet — sync once first.".into());
+        return Err("There is no cloud file yet. Sync once first.".into());
     };
     if !key_opens(&blob, &current) {
         return Err(
@@ -1596,15 +1599,16 @@ pub async fn sync_verify_passphrase(
         b'0' => Ok("The cloud file is not encrypted, so there is no passphrase to check.".into()),
         b'1' => {
             let pass = pass.ok_or("Enter the sync passphrase to test it.")?;
-            let snapshot = unpack_blob(&blob, &pass)
-                .map_err(|_| "Wrong passphrase — the cloud file could not be decrypted with it.".to_string())?;
+            let snapshot = unpack_blob(&blob, &pass).map_err(|_| {
+                "Wrong passphrase. The cloud file could not be decrypted with it.".to_string()
+            })?;
             let n = snapshot
                 .get("applications")
                 .and_then(Json::as_array)
                 .map(Vec::len)
                 .unwrap_or(0);
             Ok(format!(
-                "Passphrase is correct — the cloud file decrypted ({n} applications)."
+                "Passphrase is correct. The cloud file decrypted ({n} applications)."
             ))
         }
         _ => Err("The cloud file has an unknown format.".into()),
@@ -1633,7 +1637,7 @@ async fn pull_and_merge(
             return Err(if pass.is_some() && blob_is_encrypted(&blob) {
                 "PASSPHRASE_PULL_MISMATCH: The cloud file couldn't be decrypted with this \
                  device's passphrase. It was probably encrypted on another device with a \
-                 different one — enter that passphrase and sync again. Nothing on this device \
+                 different one. Enter that passphrase and sync again. Nothing on this device \
                  was changed."
                     .to_string()
             } else {

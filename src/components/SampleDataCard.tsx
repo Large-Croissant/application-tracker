@@ -29,10 +29,10 @@ export default function SampleDataCard({
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
       <p className="mb-3 text-xs text-zinc-600">
-        Fake rows named <span className="text-zinc-400">Sample · …</span> for trying the app
-        before real data arrives. They never touch your real applications.
+        Adds 42 made-up applications named <span className="text-zinc-400">Sample · …</span> for
+        trying things out. Only these sample rows are added or removed.
         {sampleCount > 0 && (
-          <span className="ml-1 text-zinc-500">{sampleCount} sample rows present.</span>
+          <span className="ml-1 text-zinc-500">{sampleCount} present.</span>
         )}
       </p>
       <div className="flex flex-wrap items-center gap-2">
@@ -41,7 +41,7 @@ export default function SampleDataCard({
           disabled={busy}
           onClick={() => run("seed")}
         >
-          {busy ? "working…" : "+ Add 42 sample applications"}
+          {busy ? "Working…" : "+ Add 42 sample applications"}
         </button>
         {sampleCount > 0 && (
           <button

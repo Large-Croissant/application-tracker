@@ -37,7 +37,7 @@ function Field({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div>
       <div className="text-xs font-medium text-zinc-500">{label}</div>
-      <div className="mt-0.5 text-sm text-zinc-200">{value}</div>
+      <div className="mt-0.5 text-sm break-words text-zinc-200">{value}</div>
     </div>
   );
 }
@@ -75,7 +75,7 @@ function bodyPlaceholder(kind: string): string {
     case "call":
       return "What was discussed?…";
     case "meeting":
-      return "What was discussed / what did you cover?…";
+      return "What did you cover?…";
     default:
       return "Paste the full email here…";
   }
@@ -268,7 +268,7 @@ export default function DetailDrawer({
     if (ok) {
       flashCopied(key);
     } else {
-      await setError("Could not access the clipboard.");
+      await setError("Couldn't access the clipboard.");
     }
   }
 
@@ -343,9 +343,9 @@ export default function DetailDrawer({
         {/* Header */}
         <div className="border-b border-zinc-800 px-5 py-4">
           <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-zinc-100">{app.company}</h2>
-              <p className="text-sm text-zinc-400">{app.role}</p>
+            <div className="min-w-0">
+              <h2 className="text-lg font-semibold break-words text-zinc-100">{app.company}</h2>
+              <p className="text-sm break-words text-zinc-400">{app.role}</p>
             </div>
             <button className="btn-ghost px-2" onClick={onClose} aria-label="Close">
               ✕
@@ -363,7 +363,7 @@ export default function DetailDrawer({
                 if (v) handleStatusChange(v);
               }}
             />
-            {busyStatus && <span className="text-xs text-zinc-500">saving…</span>}
+            {busyStatus && <span className="text-xs text-zinc-500">Saving…</span>}
 
             <span className="ml-auto flex items-center gap-2">
               <button className="btn-ghost px-3 py-1.5 text-xs" onClick={() => onEdit(app)}>
@@ -379,8 +379,8 @@ export default function DetailDrawer({
           </div>
 
           <p className="mt-1.5 text-[11px] text-zinc-600">
-            Edit is only for listing details (pay, link, contact…). Progression
-            lives here.
+            Use Edit for listing details like pay, link and contact. Move the
+            application along with the stage menu above.
           </p>
 
           {/* Tab strip — Correspondence before Timeline: it's the active surface */}
@@ -525,7 +525,7 @@ export default function DetailDrawer({
                       }
                       aria-label="Meeting mode"
                     >
-                      <option value="">Mode…</option>
+                      <option value="">Mode</option>
                       <option value="virtual">Virtual</option>
                       <option value="in_person">In person</option>
                     </select>
@@ -549,7 +549,7 @@ export default function DetailDrawer({
                 />
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] text-zinc-600">
-                    Future date/time = planned — fill in the outcome afterwards.
+                    A future date makes it planned. Fill in the outcome afterwards.
                   </span>
                   <button
                     type="submit"
@@ -598,7 +598,7 @@ export default function DetailDrawer({
                 </h3>
                 {history.length === 0 ? (
                   <p className="text-sm text-zinc-600">
-                    Nothing logged yet — paste an email or log a call or meeting.
+                    Nothing yet. Paste an email, or log a call or meeting.
                   </p>
                 ) : (
                   <ul className="space-y-2">
@@ -663,14 +663,14 @@ export default function DetailDrawer({
                     placeholder="Something worth remembering? (optional)"
                   />
                   <button type="submit" className="btn-primary shrink-0" disabled={savingEvent}>
-                    {savingEvent ? "…" : "+ Add"}
+                    {savingEvent ? "Adding…" : "+ Add"}
                   </button>
                 </div>
               </form>
 
               {events.length === 0 ? (
                 <p className="text-sm text-zinc-600">
-                  No history yet — correspondence and status changes show up here automatically.
+                  Nothing here yet. Emails, calls and stage changes appear on their own.
                 </p>
               ) : (
                 <ul className="space-y-2">
@@ -712,7 +712,7 @@ export default function DetailDrawer({
                                 onClick={() => handleDeleteEvent(ev)}
                                 aria-label="Delete entry"
                                 title={
-                                  linked ? "Delete correspondence + entry" : "Delete event"
+                                  linked ? "Delete correspondence and entry" : "Delete event"
                                 }
                               >
                                 ✕
@@ -734,7 +734,7 @@ export default function DetailDrawer({
                                 onClick={() => {
                                   copyText(linked.body).then((ok) => {
                                     if (ok) flashCopied(copyKey);
-                                    else setError("Could not access the clipboard.");
+                                    else setError("Couldn't access the clipboard.");
                                   });
                                 }}
                                 title="Copy full text"
@@ -846,7 +846,7 @@ function CorrespondenceCard({
               onChange={(e) => onEditDraft({ ...editDraft, meetingMode: e.target.value })}
               aria-label="Meeting mode"
             >
-              <option value="">Mode…</option>
+              <option value="">Mode</option>
               <option value="virtual">Virtual</option>
               <option value="in_person">In person</option>
             </select>
@@ -905,7 +905,7 @@ function CorrespondenceCard({
           <button
             className="btn-ghost px-2 py-0.5 text-xs"
             onClick={onEdit}
-            title={planned ? "Edit / fill in the outcome" : "Edit"}
+            title={planned ? "Edit or fill in the outcome" : "Edit"}
           >
             {planned ? "Outcome" : "Edit"}
           </button>
@@ -920,7 +920,7 @@ function CorrespondenceCard({
             className="text-xs text-zinc-700 opacity-0 transition-opacity group-hover:opacity-100 hover:text-red-300"
             onClick={onDelete}
             aria-label="Delete correspondence"
-            title="Delete correspondence + its timeline entry"
+            title="Delete correspondence and its timeline entry"
           >
             ✕
           </button>

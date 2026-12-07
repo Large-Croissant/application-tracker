@@ -50,7 +50,7 @@ pub fn run() {
                         .message(format!(
                             "JobTracker couldn't open its database.\n\n{e}\n\nDatabase: {}\n\n\
                              If another copy of JobTracker is already running, close it and start \
-                             again. Otherwise the file may be damaged — the daily backups in the \
+                             again. Otherwise the file may be damaged. The daily backups in the \
                              same folder can replace it.",
                             db_path.display()
                         ))

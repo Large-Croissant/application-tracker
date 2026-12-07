@@ -21,8 +21,8 @@ export default class ErrorBoundary extends Component<Props, { failed: boolean }>
     if (this.state.failed) {
       return (
         <p className="text-sm text-zinc-500">
-          Something went wrong drawing this view — the rest of the app is fine.
-          Close and reopen the tab to retry.
+          This chart couldn't be drawn. The rest of the app is unaffected.
+          Switch to another tab and back to try again.
         </p>
       );
     }
