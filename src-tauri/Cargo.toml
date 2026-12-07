@@ -36,6 +36,13 @@ argon2 = "0.5"
 sha2 = "0.10"
 base64 = "0.22"
 
+# Windows DPAPI: wraps the saved passphrase and Dropbox token at rest.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

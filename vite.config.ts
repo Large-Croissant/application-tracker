@@ -13,6 +13,11 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
+  build: {
+    // The zxcvbn dictionaries are deliberately large and deliberately lazy —
+    // they load only when the passphrase dialog opens, never at startup.
+    chunkSizeWarningLimit: 1300,
+  },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

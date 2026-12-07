@@ -172,6 +172,8 @@ export interface SyncInfo {
   pendingPkce: boolean;
   /** True when local data differs from what the cloud last received. */
   dirty: boolean;
+  /** True when a sync can run without asking for the passphrase. */
+  unlocked: boolean;
 }
 
 export interface CloudStatus {
@@ -179,6 +181,8 @@ export interface CloudStatus {
   modified: string;
   revMatches: boolean;
   lastSyncAt: string;
+  /** `null` when there is no cloud file yet. */
+  encrypted: boolean | null;
 }
 
 export function syncGetInfo(): Promise<SyncInfo> {
@@ -187,10 +191,7 @@ export function syncGetInfo(): Promise<SyncInfo> {
 
 export function syncSaveSettings(opts: {
   appKey?: string;
-  encrypt?: boolean;
   autoSync?: boolean;
-  rememberPassphrase?: boolean;
-  passphrase?: string;
 }): Promise<void> {
   return invoke("sync_save_settings", opts);
 }
@@ -208,11 +209,39 @@ export function syncDisconnect(): Promise<void> {
   return invoke("sync_disconnect");
 }
 
-/** One "Sync now": pull-merge (only when the cloud moved) then push.
- * `force` re-encrypts the cloud file with this passphrase after an explicit
- * confirmation (intentional passphrase change). */
-export function syncCycle(passphrase: string | null, force = false): Promise<string> {
-  return invoke("sync_cycle", { passphrase, force });
+/** One "Sync now": pull-merge (only when the cloud moved) then push. */
+export function syncCycle(): Promise<string> {
+  return invoke("sync_cycle");
+}
+
+/** Turns encryption on and uploads the first encrypted snapshot. */
+export function syncSetupEncryption(passphrase: string): Promise<string> {
+  return invoke("sync_setup_encryption", { passphrase });
+}
+
+/** Unlocks this device with an existing passphrase. */
+export function syncUnlock(passphrase: string, remember: boolean): Promise<string> {
+  return invoke("sync_unlock", { passphrase, remember });
+}
+
+/** Forgets the key on this device. */
+export function syncLock(): Promise<void> {
+  return invoke("sync_lock");
+}
+
+/** Toggles "keep me signed in" using the already-unlocked key. */
+export function syncSetRemember(remember: boolean): Promise<void> {
+  return invoke("sync_set_remember", { remember });
+}
+
+/** Verifies the current key, merges, then re-encrypts with the new one. */
+export function syncChangePassphrase(newPassphrase: string): Promise<string> {
+  return invoke("sync_change_passphrase", { newPassphrase });
+}
+
+/** Merges, then uploads a plain-text snapshot. */
+export function syncDisableEncryption(): Promise<string> {
+  return invoke("sync_disable_encryption");
 }
 
 /** Checks a passphrase against the cloud file without changing any data. */

@@ -32,8 +32,8 @@ Sync across machines through your own Dropbox app folder:
   restores the item.
 - **End-to-end encrypted by default** — data is encrypted with your passphrase before
   upload (Argon2id key derivation + XChaCha20-Poly1305); Dropbox only ever stores
-  ciphertext. The passphrase never leaves your devices unless you opt into remembering
-  it locally.
+  ciphertext. The passphrase is kept on this device by default, wrapped with Windows
+  DPAPI so a copied config file can't expose it, and one click locks it away.
 - **One "Sync now" button** — pulls cloud changes (only when the cloud moved), merges,
   then pushes. A pre-merge backup is written automatically before any incoming data is
   applied, and closing the app runs the same cycle automatically.
@@ -74,7 +74,7 @@ open afterwards so build errors stay readable. Close the app window to end the s
 ## Releasing
 
 ```powershell
-.\release.ps1 -Version 0.2.2 -Notes "What's new in this release"
+.\release.ps1 -Version 0.3.0 -Notes "What's new in this release"
 ```
 
 Bumps the version everywhere (package.json, tauri.conf.json, Cargo.toml, Cargo.lock),

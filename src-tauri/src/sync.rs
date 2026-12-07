@@ -5,8 +5,10 @@
 //! backup written first).
 //!
 //! Sync config (App key, refresh token, preferences) lives in `sync.json`
-//! next to the database. The passphrase is never stored unless the user
-//! explicitly opts into "remember on this device".
+//! next to the database. The passphrase and the Dropbox token are wrapped
+//! with Windows DPAPI (see `secrets`), so the file never holds them in plain
+//! text. The passphrase is kept on this device by default, but only because
+//! it is wrapped; it can be locked away with one click.
 
 use argon2::Argon2;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -25,6 +27,7 @@ use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::db::{now_iso, record_tombstones, DbState};
+use crate::secrets;
 
 /// Encrypted/unsigned blob magic: version byte follows ("1" = encrypted,
 /// "0" = plaintext JSON, only when the user turned E2E off).
@@ -50,7 +53,7 @@ const TABLES: [&str; 7] = [
 
 // ---------- config ----------
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct SyncConfig {
     app_key: String,
@@ -77,6 +80,41 @@ pub(crate) struct SyncConfig {
     pub(crate) backup_days: u32,
 }
 
+impl SyncConfig {
+    /// Copy with the secrets wrapped for disk. Empty secrets stay empty.
+    fn sealed(&self) -> Result<Self, String> {
+        let mut out = self.clone();
+        out.passphrase = secrets::seal(&self.passphrase)?;
+        out.refresh_token = secrets::seal(&self.refresh_token)?;
+        Ok(out)
+    }
+
+    /// Unwraps the secrets in place after reading from disk. Returns true
+    /// when the file should be rewritten: a legacy plain-text secret was
+    /// found, or a blob could not be read here (copied from another machine)
+    /// and was cleared, which simply means "not saved on this device".
+    fn unseal(&mut self) -> bool {
+        let mut legacy = false;
+        for field in [&mut self.passphrase, &mut self.refresh_token] {
+            if field.is_empty() {
+                continue;
+            }
+            if !secrets::is_sealed(field) {
+                legacy = true;
+                continue;
+            }
+            match secrets::open(field) {
+                Ok(Some(plain)) => *field = plain,
+                Ok(None) | Err(_) => {
+                    field.clear();
+                    legacy = true; // rewrite so the unreadable blob is gone
+                }
+            }
+        }
+        legacy
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -96,28 +134,75 @@ fn config_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 pub(crate) fn load_config(app: &tauri::AppHandle) -> Result<SyncConfig, String> {
     let path = config_path(app)?;
-    match std::fs::read(&path) {
+    let mut config = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Corrupt sync config: {e}")),
-        Err(_) => Ok(SyncConfig::default()),
+            .map_err(|e| format!("Corrupt sync config: {e}"))?,
+        Err(_) => SyncConfig::default(),
+    };
+    if config.unseal() {
+        // Legacy plain text: rewrite immediately so it stops existing.
+        save_config(app, &config)?;
     }
+    Ok(config)
 }
 
 pub(crate) fn save_config(app: &tauri::AppHandle, config: &SyncConfig) -> Result<(), String> {
     let path = config_path(app)?;
-    let bytes = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&config.sealed()?)
+        .map_err(|e| e.to_string())?;
     std::fs::write(path, bytes).map_err(|e| format!("Cannot write sync config: {e}"))
 }
 
-/// Sync state shared across commands: the in-flight PKCE verifier.
+/// Sync state shared across commands: the in-flight PKCE verifier and the
+/// passphrase unlocked for this session (memory only, never written to disk).
 pub struct SyncState {
     verifier: Mutex<Option<String>>,
+    unlocked: Mutex<Option<String>>,
 }
 
 impl SyncState {
     pub fn new() -> Self {
-        Self { verifier: Mutex::new(None) }
+        Self {
+            verifier: Mutex::new(None),
+            unlocked: Mutex::new(None),
+        }
     }
+
+    fn unlock(&self, passphrase: &str) {
+        if let Ok(mut slot) = self.unlocked.lock() {
+            *slot = Some(passphrase.to_string());
+        }
+    }
+
+    fn lock(&self) {
+        if let Ok(mut slot) = self.unlocked.lock() {
+            *slot = None;
+        }
+    }
+
+    fn key(&self) -> Option<String> {
+        self.unlocked.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+/// The passphrase this device can sync with right now: the session key, else
+/// the one saved on disk (DPAPI-wrapped) when "keep me signed in" is on.
+fn available_key(app: &tauri::AppHandle, state: &SyncState) -> Result<Option<String>, String> {
+    if let Some(key) = state.key() {
+        return Ok(Some(key));
+    }
+    let config = load_config(app)?;
+    Ok(Some(config.passphrase).filter(|p| !p.is_empty()))
+}
+
+/// A new passphrase only has to be non-empty — an empty string already means
+/// "not saved" everywhere in this module. Length and strength are the user's
+/// call; the UI shows a zxcvbn meter so that call is an informed one.
+fn validate_new_passphrase(passphrase: &str) -> Result<(), String> {
+    if passphrase.is_empty() {
+        return Err("Enter a passphrase.".into());
+    }
+    Ok(())
 }
 
 // ---------- crypto ----------
@@ -1005,10 +1090,16 @@ pub struct SyncInfo {
     pub pending_pkce: bool,
     /// True when local data differs from what the cloud last received.
     pub dirty: bool,
+    /// True when a sync can run without asking for the passphrase.
+    pub unlocked: bool,
 }
 
 #[tauri::command]
-pub fn sync_get_info(app: tauri::AppHandle, db: tauri::State<'_, DbState>) -> Result<SyncInfo, String> {
+pub fn sync_get_info(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DbState>,
+    state: tauri::State<'_, SyncState>,
+) -> Result<SyncInfo, String> {
     let config = load_config(&app)?;
     let connected = !config.refresh_token.is_empty();
     // Dirty check: hash the current local data and compare with the digest
@@ -1020,6 +1111,7 @@ pub fn sync_get_info(app: tauri::AppHandle, db: tauri::State<'_, DbState>) -> Re
     } else {
         false
     };
+    let unlocked = state.key().is_some() || !config.passphrase.is_empty();
     Ok(SyncInfo {
         connected,
         has_app_key: !config.app_key.is_empty(),
@@ -1029,37 +1121,24 @@ pub fn sync_get_info(app: tauri::AppHandle, db: tauri::State<'_, DbState>) -> Re
         last_sync_at: config.last_sync_at.clone(),
         pending_pkce: config.refresh_token.is_empty() && !config.pkce_verifier.is_empty(),
         dirty,
+        unlocked,
     })
 }
 
-/// Saves UI-editable sync settings (App key, E2E toggle, passphrase memory).
+/// Saves the two plain settings the UI can change directly. Encryption, the
+/// passphrase and the "keep me signed in" choice have their own actions.
 #[tauri::command]
 pub fn sync_save_settings(
     app: tauri::AppHandle,
     app_key: Option<String>,
-    encrypt: Option<bool>,
     auto_sync: Option<bool>,
-    remember_passphrase: Option<bool>,
-    passphrase: Option<String>,
 ) -> Result<(), String> {
     let mut config = load_config(&app)?;
     if let Some(k) = app_key {
         config.app_key = k.trim().to_string();
     }
-    if let Some(e) = encrypt {
-        config.encrypt = e;
-    }
     if let Some(a) = auto_sync {
         config.auto_sync = a;
-    }
-    if let Some(r) = remember_passphrase {
-        config.remember_passphrase = r;
-        if !r {
-            config.passphrase = String::new();
-        }
-    }
-    if let Some(p) = passphrase {
-        config.passphrase = if config.remember_passphrase { p } else { String::new() };
     }
     save_config(&app, &config)
 }
@@ -1172,6 +1251,246 @@ pub fn sync_disconnect(app: tauri::AppHandle) -> Result<(), String> {
     config.last_known_rev = String::new();
     config.pkce_verifier = String::new();
     save_config(&app, &config)
+}
+
+/// Downloads the cloud blob when one exists, with its revision.
+async fn download_cloud(config: &SyncConfig) -> Result<Option<(Vec<u8>, Option<String>)>, String> {
+    let token = access_token(config).await?;
+    match dropbox_metadata(&token).await? {
+        Some(_) => {
+            let (blob, rev) = dropbox_download(&token).await?;
+            Ok(Some((blob, rev)))
+        }
+        None => Ok(None),
+    }
+}
+
+/// True when `key` can read the blob. Plain-text blobs need no key.
+fn key_opens(blob: &[u8], key: &str) -> bool {
+    !blob_is_encrypted(blob) || unpack_blob(blob, key).is_ok()
+}
+
+/// Turns encryption on for the first time: any plain-text cloud data is
+/// merged in first, then the snapshot is re-uploaded encrypted. The device
+/// stays signed in by default (the key is DPAPI-wrapped on disk).
+#[tauri::command]
+pub async fn sync_setup_encryption(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DbState>,
+    state: tauri::State<'_, SyncState>,
+    passphrase: String,
+) -> Result<String, String> {
+    validate_new_passphrase(&passphrase)?;
+    let config = load_config(&app)?;
+    if config.refresh_token.is_empty() {
+        return Err("Connect Dropbox first.".into());
+    }
+    if config.encrypt {
+        return Err("Encryption is already on for this device.".into());
+    }
+    let cloud = download_cloud(&config).await?;
+    if let Some((blob, _)) = &cloud
+        && blob_is_encrypted(blob)
+    {
+        return Err(
+            "This Dropbox already has an encrypted backup. Enter its passphrase to unlock instead."
+                .into(),
+        );
+    }
+    if cloud.is_some() {
+        pull_and_merge(&app, &db, None).await?;
+    }
+    let mut config = load_config(&app)?;
+    config.encrypt = true;
+    config.remember_passphrase = true;
+    config.passphrase = passphrase.clone();
+    save_config(&app, &config)?;
+    match push_snapshot(&app, &db, Some(&passphrase), false).await {
+        Ok(msg) => {
+            state.unlock(&passphrase);
+            Ok(format!("Encryption is on and this device is signed in. {msg}"))
+        }
+        Err(e) => {
+            let mut revert = load_config(&app)?;
+            revert.encrypt = false;
+            revert.passphrase.clear();
+            revert.remember_passphrase = false;
+            let _ = save_config(&app, &revert);
+            Err(format!("Could not turn encryption on, so nothing was changed: {e}"))
+        }
+    }
+}
+
+/// Unlocks this device with an existing passphrase. A wrong key writes
+/// nothing — the only outcome is the error message.
+#[tauri::command]
+pub async fn sync_unlock(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SyncState>,
+    passphrase: String,
+    remember: bool,
+) -> Result<String, String> {
+    if passphrase.is_empty() {
+        return Err("Enter your sync passphrase.".into());
+    }
+    let mut config = load_config(&app)?;
+    let cloud = download_cloud(&config).await?;
+    if !config.encrypt {
+        // Restoring onto a fresh device: the cloud is encrypted but this
+        // device hasn't been set up yet. A correct key adopts encryption.
+        match &cloud {
+            Some((blob, _)) if blob_is_encrypted(blob) => config.encrypt = true,
+            _ => return Err("Encryption is off, so there is nothing to unlock.".into()),
+        }
+    }
+    if let Some((blob, _)) = &cloud
+        && !key_opens(blob, &passphrase)
+    {
+        return Err("That passphrase can't read the cloud file. Nothing was changed.".into());
+    }
+    config.remember_passphrase = remember;
+    config.passphrase = if remember {
+        passphrase.clone()
+    } else {
+        String::new()
+    };
+    save_config(&app, &config)?;
+    state.unlock(&passphrase);
+    Ok(if remember {
+        "Unlocked — this device will stay signed in.".to_string()
+    } else {
+        "Unlocked for this session.".to_string()
+    })
+}
+
+/// Forgets the key on this device: the next sync asks for it again.
+#[tauri::command]
+pub fn sync_lock(app: tauri::AppHandle, state: tauri::State<'_, SyncState>) -> Result<(), String> {
+    state.lock();
+    let mut config = load_config(&app)?;
+    config.passphrase.clear();
+    config.remember_passphrase = false;
+    save_config(&app, &config)
+}
+
+/// Turns "keep me signed in" on or off using the key already unlocked.
+#[tauri::command]
+pub fn sync_set_remember(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SyncState>,
+    remember: bool,
+) -> Result<(), String> {
+    let key = available_key(&app, &state)?.ok_or("Unlock with your passphrase first.")?;
+    let mut config = load_config(&app)?;
+    config.remember_passphrase = remember;
+    config.passphrase = if remember { key } else { String::new() };
+    save_config(&app, &config)
+}
+
+/// Changes the passphrase safely: prove the current key, merge anything the
+/// other device pushed, then re-encrypt the cloud file with the new key. A
+/// failure at any step leaves the old key working.
+#[tauri::command]
+pub async fn sync_change_passphrase(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DbState>,
+    state: tauri::State<'_, SyncState>,
+    new_passphrase: String,
+) -> Result<String, String> {
+    validate_new_passphrase(&new_passphrase)?;
+    let current =
+        available_key(&app, &state)?.ok_or("Unlock with your current passphrase first.")?;
+    if current == new_passphrase {
+        return Err("That is already this device's passphrase.".into());
+    }
+    let config = load_config(&app)?;
+    if !config.encrypt {
+        return Err("Encryption is off.".into());
+    }
+    let Some((blob, _)) = download_cloud(&config).await? else {
+        return Err("There is no cloud file yet — sync once first.".into());
+    };
+    if !key_opens(&blob, &current) {
+        return Err(
+            "This device's passphrase no longer matches the cloud file. Unlock with the \
+             passphrase used on your other device first."
+                .into(),
+        );
+    }
+    // Merge while the old key is still the one that works.
+    let merged = pull_and_merge(&app, &db, Some(&current)).await?;
+    let mut config = load_config(&app)?;
+    let remember = config.remember_passphrase;
+    config.passphrase = if remember {
+        new_passphrase.clone()
+    } else {
+        String::new()
+    };
+    save_config(&app, &config)?;
+    match push_snapshot(&app, &db, Some(&new_passphrase), true).await {
+        Ok(msg) => {
+            state.unlock(&new_passphrase);
+            Ok(format!(
+                "{merged} Passphrase changed. {msg} Your other devices will ask for the new one."
+            ))
+        }
+        Err(e) => {
+            let mut revert = load_config(&app)?;
+            revert.passphrase = if remember { current.clone() } else { String::new() };
+            let _ = save_config(&app, &revert);
+            state.unlock(&current);
+            Err(format!(
+                "Could not re-encrypt the cloud file, so nothing was changed: {e}"
+            ))
+        }
+    }
+}
+
+/// Turns encryption off: merge with the current key, then upload plain text.
+#[tauri::command]
+pub async fn sync_disable_encryption(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DbState>,
+    state: tauri::State<'_, SyncState>,
+) -> Result<String, String> {
+    let current =
+        available_key(&app, &state)?.ok_or("Unlock with your passphrase first.")?;
+    let config = load_config(&app)?;
+    if !config.encrypt {
+        return Err("Encryption is already off.".into());
+    }
+    let remember = config.remember_passphrase;
+    if let Some((blob, _)) = download_cloud(&config).await? {
+        if !key_opens(&blob, &current) {
+            return Err(
+                "This device's passphrase doesn't match the cloud file. Unlock with the right \
+                 one first."
+                    .into(),
+            );
+        }
+        pull_and_merge(&app, &db, Some(&current)).await?;
+    }
+    let mut config = load_config(&app)?;
+    config.encrypt = false;
+    config.passphrase.clear();
+    config.remember_passphrase = false;
+    save_config(&app, &config)?;
+    match push_snapshot(&app, &db, None, false).await {
+        Ok(msg) => {
+            state.lock();
+            Ok(format!("Encryption is off. {msg}"))
+        }
+        Err(e) => {
+            let mut revert = load_config(&app)?;
+            revert.encrypt = true;
+            revert.remember_passphrase = remember;
+            revert.passphrase = if remember { current } else { String::new() };
+            let _ = save_config(&app, &revert);
+            Err(format!(
+                "Could not turn encryption off, so nothing was changed: {e}"
+            ))
+        }
+    }
 }
 
 /// Keeps the passphrase the user just typed when "remember on this device"
@@ -1386,20 +1705,31 @@ async fn pull_and_merge(
 }
 
 /// One "Sync now": pull-merge only when the cloud revision moved since our
-/// last sync, then push the merged result. Also used by the auto-sync on
-/// app exit, so both paths behave identically.
-///
-/// `force` is only set by the explicit "re-encrypt with this passphrase"
-/// confirmation in Settings; the auto-sync never forces.
+/// last sync, then push the merged result. The auto-sync on exit runs the
+/// same function, so both paths behave identically.
 #[tauri::command]
 pub async fn sync_cycle(
     app: tauri::AppHandle,
     db: tauri::State<'_, DbState>,
-    passphrase: Option<String>,
-    force: Option<bool>,
+    state: tauri::State<'_, SyncState>,
 ) -> Result<String, String> {
-    let force = force.unwrap_or(false);
+    let key = available_key(&app, &state)?;
     let config = load_config(&app)?;
+    if config.encrypt && key.is_none() {
+        return Err(
+            "SYNC_LOCKED: This device is locked. Enter your sync passphrase to sync.".into(),
+        );
+    }
+    run_sync_cycle(&app, &db, key.as_deref()).await
+}
+
+/// The shared pull-then-push body. `key` is the passphrase to use, if any.
+async fn run_sync_cycle(
+    app: &tauri::AppHandle,
+    db: &tauri::State<'_, DbState>,
+    key: Option<&str>,
+) -> Result<String, String> {
+    let config = load_config(app)?;
     let mut messages: Vec<String> = Vec::new();
 
     let token = access_token(&config).await?;
@@ -1409,34 +1739,19 @@ pub async fn sync_cycle(
         Some((rev, _)) if rev == config.last_known_rev => {}
         // Cloud moved (or we never saw it): pull-merge first.
         Some(_) => {
-            messages.push(
-                pull_and_merge(
-                    &app,
-                    &db,
-                    passphrase.as_deref().filter(|p| !p.is_empty()),
-                )
-                .await?,
-            );
+            messages.push(pull_and_merge(app, db, key).await?);
         }
         // No cloud file yet: the push below creates it.
         None => {}
     }
-    messages.push(
-        push_snapshot(
-            &app,
-            &db,
-            passphrase.as_deref().filter(|p| !p.is_empty()),
-            force,
-        )
-        .await?,
-    );
+    messages.push(push_snapshot(app, db, key, false).await?);
     Ok(messages.join(" "))
 }
 
 /// Auto-sync on app close: runs the same pull-merge-then-push cycle as the
-/// "Sync now" button if connected, auto-sync is on, and (with E2E) a
-/// remembered passphrase exists. Runs synchronously on the exit path so the
-/// upload finishes before the process dies; the result is appended to
+/// "Sync now" button if connected, auto-sync is on, and the key is available
+/// (this session or saved on the device). Runs synchronously on the exit path
+/// so the upload finishes before the process dies; the result is appended to
 /// `sync.log` and visible via the header dot next launch.
 pub fn auto_push_on_exit(app: &tauri::AppHandle) {
     let outcome = tauri::async_runtime::block_on(async {
@@ -1444,11 +1759,15 @@ pub fn auto_push_on_exit(app: &tauri::AppHandle) {
         if !config.auto_sync || config.refresh_token.is_empty() {
             return Ok("auto-sync skipped (off or not connected)".to_string());
         }
-        if config.encrypt && config.passphrase.trim().is_empty() {
-            return Ok("auto-sync skipped: encrypted but no remembered passphrase".to_string());
+        let state = app.state::<SyncState>();
+        let key = state
+            .key()
+            .or_else(|| Some(config.passphrase.clone()).filter(|p| !p.is_empty()));
+        if config.encrypt && key.is_none() {
+            return Ok("auto-sync skipped: this device is locked".to_string());
         }
         let db = app.state::<DbState>();
-        sync_cycle(app.clone(), db, None, Some(false)).await
+        run_sync_cycle(app, &db, key.as_deref()).await
     });
     let line = match outcome {
         Ok(msg) => format!("{} auto-sync OK: {msg}", now_iso()),
@@ -1466,8 +1785,9 @@ pub fn auto_push_on_exit(app: &tauri::AppHandle) {
     }
 }
 
-/// Cloud state for the UI: whether a file exists, its revision, and whether
-/// that revision is the one this device last pushed/pulled (no conflict).
+/// Cloud state for the UI: whether a file exists, its revision, whether that
+/// revision is the one this device last pushed/pulled (no conflict), and
+/// whether the file is encrypted.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudStatus {
@@ -1475,6 +1795,8 @@ pub struct CloudStatus {
     pub modified: String,
     pub rev_matches: bool,
     pub last_sync_at: String,
+    /// `None` when there is no cloud file yet.
+    pub encrypted: Option<bool>,
 }
 
 #[tauri::command]
@@ -1482,9 +1804,12 @@ pub async fn sync_check_cloud(app: tauri::AppHandle) -> Result<CloudStatus, Stri
     let config = load_config(&app)?;
     let token = access_token(&config).await?;
     let meta = dropbox_metadata(&token).await?;
-    let (exists, modified, rev) = match meta {
-        Some((rev, modified)) => (true, modified, Some(rev)),
-        None => (false, String::new(), None),
+    let (exists, modified, rev, encrypted) = match meta {
+        Some((rev, modified)) => {
+            let (blob, _) = dropbox_download(&token).await?;
+            (true, modified, Some(rev), Some(blob_is_encrypted(&blob)))
+        }
+        None => (false, String::new(), None, None),
     };
     let rev_matches = exists
         && rev
@@ -1495,6 +1820,7 @@ pub async fn sync_check_cloud(app: tauri::AppHandle) -> Result<CloudStatus, Stri
         modified,
         rev_matches,
         last_sync_at: config.last_sync_at.clone(),
+        encrypted,
     })
 }
 
@@ -1526,6 +1852,44 @@ mod tests {
         };
         remember_passphrase(&mut untouched, None);
         assert_eq!(untouched.passphrase, "already-saved");
+    }
+
+    #[test]
+    fn config_secrets_are_wrapped_on_disk_and_restored() {
+        let config = SyncConfig {
+            passphrase: "correct horse".into(),
+            refresh_token: "dropbox-token".into(),
+            ..Default::default()
+        };
+        let disk = config.sealed().unwrap();
+        assert!(crate::secrets::is_sealed(&disk.passphrase));
+        assert!(crate::secrets::is_sealed(&disk.refresh_token));
+        assert!(!disk.passphrase.contains("correct horse"));
+        assert!(!disk.refresh_token.contains("dropbox-token"));
+
+        let mut restored = disk;
+        assert!(!restored.unseal(), "nothing legacy to rewrite");
+        assert_eq!(restored.passphrase, "correct horse");
+        assert_eq!(restored.refresh_token, "dropbox-token");
+    }
+
+    #[test]
+    fn legacy_plaintext_secrets_are_flagged_for_rewrite() {
+        let mut config = SyncConfig {
+            passphrase: "old-plain".into(),
+            refresh_token: "old-token".into(),
+            ..Default::default()
+        };
+        assert!(config.unseal());
+        assert_eq!(config.passphrase, "old-plain");
+        assert_eq!(config.refresh_token, "old-token");
+    }
+
+    #[test]
+    fn new_passphrases_only_need_to_be_non_empty() {
+        assert!(validate_new_passphrase("").is_err());
+        assert!(validate_new_passphrase("a").is_ok());
+        assert!(validate_new_passphrase("correct horse battery staple").is_ok());
     }
 
     #[test]

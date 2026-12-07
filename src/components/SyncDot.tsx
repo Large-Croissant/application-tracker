@@ -29,9 +29,14 @@ export default function SyncDot({
   let label = "Sync off";
   let title = "Cloud sync not connected — enable it in Settings.";
   if (info?.connected) {
-    if (info.dirty) {
+    if (info.encrypt && !info.unlocked) {
+      dot = "bg-red-400";
+      label = "Locked";
+      title =
+        "Encryption is on but this device is locked — open Settings and enter your passphrase.";
+    } else if (info.dirty) {
       dot = "bg-amber-400";
-      label = "Not pushed";
+      label = "Not synced";
       title = "You have changes that are not in Dropbox yet.";
     } else {
       dot = "bg-emerald-400";

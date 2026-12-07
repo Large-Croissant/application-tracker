@@ -2,6 +2,7 @@ mod backup;
 mod commands;
 mod db;
 mod models;
+mod secrets;
 mod sync;
 
 use backup::{
@@ -19,8 +20,10 @@ use commands::{
 };
 use db::DbState;
 use sync::{
-    sync_check_cloud, sync_complete_connect, sync_cycle, sync_disconnect, sync_get_info,
-    sync_save_settings, sync_start_connect, sync_verify_passphrase, SyncState,
+    sync_change_passphrase, sync_check_cloud, sync_complete_connect, sync_cycle,
+    sync_disable_encryption, sync_disconnect, sync_get_info, sync_lock, sync_save_settings,
+    sync_set_remember, sync_setup_encryption, sync_start_connect, sync_unlock,
+    sync_verify_passphrase, SyncState,
 };
 use tauri::{Manager, RunEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -100,6 +103,12 @@ pub fn run() {
             sync_complete_connect,
             sync_disconnect,
             sync_cycle,
+            sync_setup_encryption,
+            sync_unlock,
+            sync_lock,
+            sync_set_remember,
+            sync_change_passphrase,
+            sync_disable_encryption,
             sync_check_cloud,
             sync_verify_passphrase,
             backup_now,
