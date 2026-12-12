@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
@@ -158,6 +159,9 @@ pub(crate) fn save_config(app: &tauri::AppHandle, config: &SyncConfig) -> Result
 pub struct SyncState {
     verifier: Mutex<Option<String>>,
     unlocked: Mutex<Option<String>>,
+    /// Set while a pull/push cycle is in flight, so the periodic/action
+    /// auto-sync and a manual "Sync now" can never run at the same time.
+    running: AtomicBool,
 }
 
 impl SyncState {
@@ -165,7 +169,20 @@ impl SyncState {
         Self {
             verifier: Mutex::new(None),
             unlocked: Mutex::new(None),
+            running: AtomicBool::new(false),
         }
+    }
+
+    /// Claims the single sync slot. Returns false when a cycle is already
+    /// running (the caller backs off without touching anything).
+    fn try_begin(&self) -> bool {
+        self.running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    fn end(&self) {
+        self.running.store(false, Ordering::SeqCst);
     }
 
     fn unlock(&self, passphrase: &str) {
@@ -1728,11 +1745,26 @@ pub async fn sync_cycle(
 }
 
 /// The shared pull-then-push body. `key` is the passphrase to use, if any.
+/// Only one cycle may run at a time (manual button, periodic auto-sync, or
+/// the push on exit); a second caller backs off with a quiet message.
 async fn run_sync_cycle(
     app: &tauri::AppHandle,
     db: &tauri::State<'_, DbState>,
     key: Option<&str>,
 ) -> Result<String, String> {
+    let sync_state = app.state::<SyncState>();
+    if !sync_state.try_begin() {
+        return Ok("A sync is already in progress.".to_string());
+    }
+    // Released on every exit path, including the `?` early returns below.
+    struct RunGuard<'a>(&'a SyncState);
+    impl Drop for RunGuard<'_> {
+        fn drop(&mut self) {
+            self.0.end();
+        }
+    }
+    let _guard = RunGuard(&sync_state);
+
     let config = load_config(app)?;
     let mut messages: Vec<String> = Vec::new();
 
@@ -1748,6 +1780,18 @@ async fn run_sync_cycle(
         // No cloud file yet: the push below creates it.
         None => {}
     }
+
+    // Nothing local to publish (and nothing came down in the merge): skip
+    // the upload so a periodic tick stays silent instead of churning revs.
+    let digest = {
+        let conn = lock_db_sync(db)?;
+        snapshot_digest(&export_snapshot(&conn)?)
+    };
+    if digest == load_config(app)?.last_pushed_digest {
+        messages.push("Already up to date.".to_string());
+        return Ok(messages.join(" "));
+    }
+
     messages.push(push_snapshot(app, db, key, false).await?);
     Ok(messages.join(" "))
 }

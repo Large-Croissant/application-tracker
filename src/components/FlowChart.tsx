@@ -65,6 +65,22 @@ interface FlowLink {
   value: number;
 }
 
+/** A manual stage change that moved backwards; the forward-only chart skips it. */
+interface StageCorrection {
+  application: string;
+  from: string;
+  to: string;
+}
+
+interface Aggregate {
+  nodes: FlowNode[];
+  links: FlowLink[];
+  /** Applications behind each `from|to` link, kept for error diagnostics. */
+  sources: Map<string, Set<string>>;
+  /** Backward current-stage corrections that are not drawn. */
+  corrections: StageCorrection[];
+}
+
 /** Whether the backend already wrote this pair as a status_change note. */
 const ARROW = " → ";
 
@@ -78,7 +94,7 @@ const ARROW = " → ";
 function buildAggregate(
   applications: Application[],
   events: ApplicationEvent[],
-): { nodes: FlowNode[]; links: FlowLink[] } {
+): Aggregate {
   const byApp = new Map<number, ApplicationEvent[]>();
   for (const ev of events) {
     const list = byApp.get(ev.applicationId);
@@ -88,14 +104,20 @@ function buildAggregate(
 
   const sentApps = applications.filter((a) => a.status !== "wishlist");
   const linkCount = new Map<string, number>();
+  const sources = new Map<string, Set<string>>();
+  const corrections: StageCorrection[] = [];
 
-  function addLink(from: string, to: string) {
+  function addLink(from: string, to: string, application: string) {
     if (from === to) return;
     const key = `${from}|${to}`;
     linkCount.set(key, (linkCount.get(key) ?? 0) + 1);
+    const list = sources.get(key);
+    if (list) list.add(application);
+    else sources.set(key, new Set([application]));
   }
 
   for (const app of sentApps) {
+    const label = `${app.company} — ${app.role}`;
     const transitions = (byApp.get(app.id) ?? [])
       .sort((a, b) =>
         a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.id - b.id,
@@ -116,9 +138,9 @@ function buildAggregate(
       if (from === "wishlist" || to === "wishlist") continue;
       // Strictly-forward moves only — corrections are timeline material.
       if (!(RANK[from] < RANK[to])) continue;
-      if (!last) addLink("sent", from); // every app enters from the source
-      if (last && RANK[from] > RANK[last]) addLink(last, from); // bridging data gaps
-      addLink(from, to);
+      if (!last) addLink("sent", from, label); // every app enters from the source
+      if (last && RANK[from] > RANK[last]) addLink(last, from, label); // bridging data gaps
+      addLink(from, to, label);
       last = to;
     }
 
@@ -126,9 +148,16 @@ function buildAggregate(
     if (!last) {
       // No recorded movement — the app rests where it currently is, fed
       // straight from the source (Applied's leftover height = these).
-      addLink("sent", current);
+      addLink("sent", current, label);
     } else if (last !== current && known(current)) {
-      addLink(last, current); // late current-state sync (manual status changes)
+      if (RANK[last] < RANK[current]) {
+        addLink(last, current, label); // late current-state sync, forward only
+      } else {
+        // The current stage sits at or behind the furthest stage reached.
+        // Drawing it would point backwards and can close a cycle across
+        // applications; the chart follows the forward story instead.
+        corrections.push({ application: label, from: last, to: current });
+      }
     }
   }
 
@@ -145,7 +174,7 @@ function buildAggregate(
     return { source, target, value };
   });
 
-  return { nodes, links };
+  return { nodes, links, sources, corrections };
 }
 
 /** Sankey "flowchart" of how applications moved through the pipeline,
@@ -169,7 +198,11 @@ export default function FlowChart({ applications }: Props) {
     };
   }, []);
 
-  const drawn = useMemo(() => {
+  const drawn = useMemo<
+    | { graph: ReturnType<ReturnType<typeof sankey<FlowNode, FlowLink>>>; corrections: StageCorrection[] }
+    | { error: string; detail: string }
+    | null
+  >(() => {
     if (events === null) return null;
     const aggregate = buildAggregate(applications, events);
     // A diagram needs movement: more than the source feeding one node.
@@ -190,14 +223,26 @@ export default function FlowChart({ applications }: Props) {
         [W - LABEL_GUTTER, H - 24],
       ]);
     try {
-      return generator({
-        nodes: aggregate.nodes.map((n) => ({ ...n })),
-        links: aggregate.links.map((l) => ({ ...l })),
-      } as never) as ReturnType<ReturnType<typeof sankey<FlowNode, FlowLink>>>;
-    } catch {
-      // Belt and suspenders: any layout surprise degrades to a calm note,
-      // never a blank tab.
-      return "layout-error" as const;
+      return {
+        graph: generator({
+          nodes: aggregate.nodes.map((n) => ({ ...n })),
+          links: aggregate.links.map((l) => ({ ...l })),
+        } as never) as ReturnType<ReturnType<typeof sankey<FlowNode, FlowLink>>>,
+        corrections: aggregate.corrections,
+      };
+    } catch (e) {
+      // Belt and suspenders: any layout surprise degrades to a calm note, and
+      // the detail names every link plus the applications behind it so the
+      // offending history can actually be found.
+      const detail = aggregate.links
+        .map((l) => {
+          const who = [...(aggregate.sources.get(`${l.source}|${l.target}`) ?? [])];
+          return `${statusLabel(l.source)} → ${statusLabel(l.target)} (${l.value})${
+            who.length ? `\n    ${who.join("; ")}` : ""
+          }`;
+        })
+        .join("\n");
+      return { error: e instanceof Error ? e.message : String(e), detail };
     }
   }, [applications, events]);
 
@@ -213,84 +258,112 @@ export default function FlowChart({ applications }: Props) {
       </p>
     );
   }
-  if (drawn === "layout-error") {
+  if ("error" in drawn) {
     return (
-      <p className="text-sm text-zinc-600">
-        Flow skipped. This history produced a diagram the layout can't draw cleanly.
-      </p>
+      <div className="text-sm text-zinc-600">
+        <p>Flow skipped. This history produced a diagram the layout can't draw cleanly.</p>
+        <details className="mt-2 rounded-md border border-zinc-800 bg-zinc-900 p-3 text-xs text-zinc-500">
+          <summary className="cursor-pointer text-zinc-400">Show the layout error</summary>
+          <p className="mt-2 text-red-300">{drawn.error}</p>
+          {drawn.detail && (
+            <>
+              <p className="mt-2 text-zinc-400">Links it was trying to draw:</p>
+              <pre className="mt-1 whitespace-pre-wrap break-words text-zinc-400">{drawn.detail}</pre>
+            </>
+          )}
+        </details>
+      </div>
     );
   }
 
-  const { nodes, links } = drawn as {
+  const { nodes, links } = drawn.graph as unknown as {
     nodes: (FlowNode & { x0: number; x1: number; y0: number; y1: number; value: number })[];
     links: (FlowLink & { width: number; y0: number; y1: number })[];
   };
   const linkPath = sankeyLinkHorizontal<FlowNode, FlowLink>();
 
   return (
-    <div className="h-[clamp(240px,48vh,470px)] w-full">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="xMidYMid meet"
-        className="h-full w-full select-none"
-        role="img"
-      >
-        {/* Ribbons */}
-        {links.map((link, i) => {
-          const src = link.source as unknown as (FlowNode & { x0: number });
-          const color = STATUS_HEX[(src as { id: string }).id] ?? "#71717a";
-          return (
-            <path
-              key={i}
-              d={linkPath(link) ?? ""}
-              fill="none"
-              stroke={color}
-              strokeOpacity={0.22}
-              strokeWidth={Math.max(1, link.width)}
-            >
-              <title>
-                {statusLabel((link.source as unknown as FlowNode).id)} →{" "}
-                {statusLabel((link.target as unknown as FlowNode).id)}: {link.value}
-              </title>
-            </path>
-          );
-        })}
+    <div>
+      <div className="h-[clamp(240px,48vh,470px)] w-full">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="xMidYMid meet"
+          className="h-full w-full select-none"
+          role="img"
+        >
+          {/* Ribbons */}
+          {links.map((link, i) => {
+            const src = link.source as unknown as (FlowNode & { x0: number });
+            const color = STATUS_HEX[(src as { id: string }).id] ?? "#71717a";
+            return (
+              <path
+                key={i}
+                d={linkPath(link) ?? ""}
+                fill="none"
+                stroke={color}
+                strokeOpacity={0.22}
+                strokeWidth={Math.max(1, link.width)}
+              >
+                <title>
+                  {statusLabel((link.source as unknown as FlowNode).id)} →{" "}
+                  {statusLabel((link.target as unknown as FlowNode).id)}: {link.value}
+                </title>
+              </path>
+            );
+          })}
 
-        {/* Node bars */}
-        {nodes.map((node, i) => {
-          const color = STATUS_HEX[node.id] ?? "#71717a";
-          // Inside the viewBox everything — chart AND labels — lives between
-          // the gutters, so the reserved label room scales with the whole
-          // drawing instead of clipping at the edges.
-          const leftColumn = node.x0 < LABEL_GUTTER + NODE_WIDTH;
-          return (
-            <g key={i}>
-              <rect
-                x={node.x0}
-                y={node.y0}
-                width={NODE_WIDTH}
-                height={Math.max(2, node.y1 - node.y0)}
-                rx={3}
-                fill={color}
-              >
-                <title>{`${statusLabel(node.id)} · ${node.value} total`}</title>
-              </rect>
-              <text
-                x={leftColumn ? node.x0 - 6 : node.x1 + 6}
-                y={(node.y0 + node.y1) / 2}
-                dy="0.35em"
-                textAnchor={leftColumn ? "end" : "start"}
-                className="fill-zinc-300"
-                fontSize={13}
-              >
-                {node.id === "sent"
-                  ? `All ${node.value}`
-                  : `${statusLabel(node.id)} ${node.value}`}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+          {/* Node bars */}
+          {nodes.map((node, i) => {
+            const color = STATUS_HEX[node.id] ?? "#71717a";
+            // Inside the viewBox everything — chart AND labels — lives between
+            // the gutters, so the reserved label room scales with the whole
+            // drawing instead of clipping at the edges.
+            const leftColumn = node.x0 < LABEL_GUTTER + NODE_WIDTH;
+            return (
+              <g key={i}>
+                <rect
+                  x={node.x0}
+                  y={node.y0}
+                  width={NODE_WIDTH}
+                  height={Math.max(2, node.y1 - node.y0)}
+                  rx={3}
+                  fill={color}
+                >
+                  <title>{`${statusLabel(node.id)} · ${node.value} total`}</title>
+                </rect>
+                <text
+                  x={leftColumn ? node.x0 - 6 : node.x1 + 6}
+                  y={(node.y0 + node.y1) / 2}
+                  dy="0.35em"
+                  textAnchor={leftColumn ? "end" : "start"}
+                  className="fill-zinc-300"
+                  fontSize={13}
+                >
+                  {node.id === "sent"
+                    ? `All ${node.value}`
+                    : `${statusLabel(node.id)} ${node.value}`}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {drawn.corrections.length > 0 && (
+        <details className="px-1 pb-1 text-[11px] text-zinc-600">
+          <summary className="cursor-pointer hover:text-zinc-400">
+            {drawn.corrections.length} stage correction
+            {drawn.corrections.length === 1 ? "" : "s"} not drawn (moved backwards)
+          </summary>
+          <ul className="mt-1 space-y-0.5">
+            {drawn.corrections.map((c, i) => (
+              <li key={i}>
+                {c.application}: {statusLabel(c.from)} → {statusLabel(c.to)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

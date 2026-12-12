@@ -868,10 +868,11 @@ function CorrespondenceCard({
           placeholder={bodyPlaceholder(editDraft.kind)}
         />
         <div className="mt-2 flex justify-end gap-2">
-          <button className="btn-ghost px-3 py-1 text-xs" onClick={onCancelEdit}>
+          <button type="button" className="btn-ghost px-3 py-1 text-xs" onClick={onCancelEdit}>
             Cancel
           </button>
           <button
+            type="button"
             className="btn-primary px-3 py-1 text-xs"
             onClick={onSaveEdit}
             disabled={savingEdit || editDraft.body.trim() === ""}

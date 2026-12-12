@@ -362,9 +362,13 @@ export default function SyncPanel({ onSynced }: { onSynced: () => void }) {
                 }
                 className="h-4 w-4 accent-zinc-600"
               />
-              Sync automatically when the app closes
+              Sync automatically while the app is open
             </label>
           </div>
+          <p className="text-[11px] text-zinc-600">
+            Pushes a few seconds after you make a change, checks for changes made on
+            another device every few minutes, and also syncs when the app closes.
+          </p>
           {locked && (
             <p className="text-[11px] text-amber-300/80">
               Automatic sync is paused until this device is unlocked.

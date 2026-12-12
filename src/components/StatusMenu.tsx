@@ -28,6 +28,7 @@ function OptionRow({
   const meta = statusMeta(status);
   return (
     <button
+      type="button"
       className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800"
       onClick={onPick}
     >
@@ -100,6 +101,7 @@ export default function StatusMenu({
   return (
     <span className="relative inline-flex">
       <button
+        type="button"
         className={variant === "pill" ? "cursor-pointer" : "cursor-pointer"}
         onClick={() => setOpen((o) => !o)}
         disabled={disabled}
@@ -114,6 +116,7 @@ export default function StatusMenu({
         <>
           {/* Whole-surface click-catcher closes the menu; saves accidental picks */}
           <button
+            type="button"
             className="fixed inset-0 z-40 cursor-default"
             onClick={() => setOpen(false)}
             aria-label="Close stage menu"
@@ -122,6 +125,7 @@ export default function StatusMenu({
           <span className="absolute left-0 top-full z-50 mt-1 block w-60 overflow-hidden rounded-md border border-zinc-700 bg-zinc-900 py-1 shadow-2xl">
             {allowNone && (
               <button
+                type="button"
                 className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm text-zinc-400 transition-colors hover:bg-zinc-800"
                 onClick={() => pick(null)}
               >

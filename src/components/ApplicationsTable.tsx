@@ -47,9 +47,18 @@ function formatDay(value: string): string {
 }
 
 /** The date to show under "Updated": the newest timeline entry that has
- * actually happened, falling back to when the application was filed. */
+ * actually happened, falling back to when the application was filed.
+ * Sorting uses this same value, so rows with no timeline entry yet still
+ * land next to the day they were added instead of sorting as empty. */
 function lastActivity(app: Application): string {
-  return app.lastActivityAt ?? app.appliedAt ?? app.createdAt.slice(0, 10);
+  return app.lastActivityAt || app.appliedAt || app.createdAt.slice(0, 10);
+}
+
+/** The value a column sorts on; "Updated" sorts by its displayed fallback. */
+function sortValue(app: Application, key: SortKey): string | number {
+  if (key === "lastActivityAt") return lastActivity(app);
+  const value = app[key];
+  return typeof value === "number" ? value : (value ?? "");
 }
 
 /** True when the follow-up date exists and has already passed. */
@@ -81,12 +90,15 @@ export default function ApplicationsTable({
   const sorted = useMemo(() => {
     const dir = sortDir === "asc" ? 1 : -1;
     return [...applications].sort((a, b) => {
-      const av = a[sortKey] ?? "";
-      const bv = b[sortKey] ?? "";
-      const cmp =
+      const av = sortValue(a, sortKey);
+      const bv = sortValue(b, sortKey);
+      let cmp =
         typeof av === "number" && typeof bv === "number"
           ? av - bv
           : String(av).localeCompare(String(bv));
+      // Stable, direction-aware tie-breaker: equal dates (e.g. two rows
+      // added today) still order consistently and flip with the arrow.
+      if (cmp === 0) cmp = a.id - b.id;
       return cmp * dir;
     });
   }, [applications, sortKey, sortDir]);

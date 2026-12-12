@@ -14,6 +14,7 @@ import StatsStrip from "./components/StatsStrip";
 import SyncDot from "./components/SyncDot";
 import VaultPanel from "./components/VaultPanel";
 import * as api from "./lib/api";
+import { useAutoSync } from "./lib/autoSync";
 import { STATUSES, type Application, type ApplicationEvent, type ApplicationInput } from "./types";
 
 const TABS = [
@@ -106,6 +107,10 @@ export default function App() {
     load();
   }, [load]);
 
+  // Push local edits shortly after they happen, and poll for changes made on
+  // another device. Closing the app still syncs too (backend exit hook).
+  useAutoSync(load, dataStamp);
+
   /** app id → every stage it has demonstrably been in (status_change trail
    * "old → new" events, both endpoints, plus the current status). */
   const stagesByApp = useMemo(() => {
@@ -170,6 +175,9 @@ export default function App() {
   async function handleUpdated(fresh: Application) {
     setApps((prev) => prev.map((a) => (a.id === fresh.id ? fresh : a)));
     setDetail((cur) => (cur?.id === fresh.id ? fresh : cur));
+    // A stage bump is a local change: let auto-sync know there's something
+    // new to push without waiting for the periodic tick.
+    setDataStamp((n) => n + 1);
   }
 
   async function handleDelete(app: Application) {
@@ -394,7 +402,7 @@ export default function App() {
 
               <Section
                 title="Cloud sync"
-                hint="Keeps a copy of your data in your own Dropbox. Also syncs when you close the app."
+                hint="Keeps a copy of your data in your own Dropbox. Syncs on changes, every few minutes, and when you close the app."
               >
                 <SyncPanel onSynced={load} />
               </Section>
