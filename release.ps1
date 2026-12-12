@@ -139,8 +139,8 @@ $feed = "https://github.com/$Repo/releases/latest/download/latest.json"
 # release, so retry before declaring the feed broken.
 $feedOk = $false
 # GitHub's "latest" redirect and CDN cache can lag well behind the release,
-# sometimes by a couple of minutes, so retry before declaring the feed broken.
-for ($attempt = 1; $attempt -le 36; $attempt++) {
+# sometimes by a few minutes, so retry before declaring the feed broken.
+for ($attempt = 1; $attempt -le 72; $attempt++) {
   try {
     $resp = Invoke-WebRequest -Uri $feed -UseBasicParsing -Headers @{ "Cache-Control" = "no-cache" }
     $body = $resp.RawContentStream.ToArray()
@@ -151,13 +151,13 @@ for ($attempt = 1; $attempt -le 36; $attempt++) {
   } catch {
     # 404 until the release becomes "latest"; fall through to the retry.
   }
-  if ($attempt -lt 36) {
-    Write-Host "  feed not serving $Version yet (attempt $attempt/36); retrying in 5s"
+  if ($attempt -lt 72) {
+    Write-Host "  feed not serving $Version yet (attempt $attempt/72); retrying in 5s"
     Start-Sleep -Seconds 5
   }
 }
 if (-not $feedOk) {
-  throw "Released v$Version, but the updater feed does not advertise it after 180s. Check whether the release is marked Latest."
+  throw "Released v$Version, but the updater feed does not advertise it after 360s. Check whether the release is marked Latest."
 }
 Write-Host ""
 Write-Host "Release v$Version published and verified:"
